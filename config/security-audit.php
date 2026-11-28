@@ -24,4 +24,32 @@ foreach (['added_option' => 'created', 'updated_option' => 'changed', 'deleted_o
         }
     });
 }
+add_action('application_password_did_authenticate', function ($user) {
+    deployment_audit('application_password_login', (int)$user->ID);
+});
+add_action('application_password_failed_authentication', function () {
+    deployment_audit('application_password_login_failed');
+}, 10, 0);
+add_action('wp_create_application_password', function ($id) {
+    deployment_audit('application_password_created', (int)$id);
+});
+add_action('wp_delete_application_password', function ($id) {
+    deployment_audit('application_password_revoked', (int)$id);
+});
+add_action('wp_set_password', function ($_password, $id) {
+    deployment_audit('password_set', (int)$id);
+}, 10, 2);
+add_action('profile_update', function ($id, $old, $updated) {
+    if (isset($updated['user_email']) && $old->user_email !== $updated['user_email']) {
+        deployment_audit('email_changed', (int)$id);
+    }
+}, 10, 3);
+foreach (['added_user_meta', 'updated_user_meta', 'deleted_user_meta'] as $hook) {
+    add_action($hook, function ($_meta_id, $id, $key) {
+        global $wpdb;
+        if ($key === $wpdb->get_blog_prefix() . 'capabilities') {
+            deployment_audit('user_capabilities_changed', (int)$id);
+        }
+    }, 10, 3);
+}
 add_filter('xmlrpc_enabled', '__return_false');

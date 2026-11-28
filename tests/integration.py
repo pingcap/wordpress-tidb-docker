@@ -350,6 +350,32 @@ def main():
             assert failures[0]['account_tag'] == failures[1]['account_tag']
             assert failures[0]['source_tag'] == failures[1]['source_tag'], 'Client spoofed audit source'
             assert all(len(event['account_tag']) == 32 and len(event['source_tag']) == 32 for event in failures)
+            account_audit = dc('exec', '-T', 'wordpress', 'php', '-r', """
+                $_SERVER['HTTPS'] = 'on';
+                require '/opt/wordpress/wp-load.php';
+                wp_set_current_user(1);
+                $id = wp_insert_user(['user_login' => 'auditfixture', 'user_pass' => wp_generate_password()]);
+                if (is_wp_error($id)) exit(1);
+                wp_update_user(['ID' => $id, 'user_email' => 'account-audit@example.invalid']);
+                wp_set_password(wp_generate_password(), $id);
+                $user = get_userdata($id);
+                $user->add_cap('edit_posts');
+                $result = WP_Application_Passwords::create_new_application_password($id, ['name' => 'audit fixture']);
+                if (is_wp_error($result)) exit(1);
+                add_filter('application_password_is_api_request', '__return_true');
+                $authenticated = wp_authenticate_application_password(null, $user->user_login, $result[0]);
+                if (!($authenticated instanceof WP_User) || $authenticated->ID !== $id) exit(1);
+                WP_Application_Passwords::delete_application_password($id, $result[1]['uuid']);
+                echo $id;
+            """)
+            fixture_user_id = int(account_audit.stdout.strip())
+            account_events = [json.loads(line) for line in account_audit.stderr.splitlines()
+                              if line.startswith('{"type":"wordpress_security"')]
+            names_for_user = {event['event'] for event in account_events
+                              if event['target_id'] == fixture_user_id}
+            assert {'email_changed', 'password_set', 'user_capabilities_changed', 'application_password_created',
+                    'application_password_login', 'application_password_revoked'} <= names_for_user
+            assert 'account-audit@example.invalid' not in account_audit.stderr
             role_audit = dc('exec', '-T', 'wordpress', 'php', '-r',
                'require "/opt/wordpress/wp-load.php"; wp_set_current_user(1); '
                '$name=$wpdb->get_blog_prefix()."user_roles"; $roles=get_option($name); '
