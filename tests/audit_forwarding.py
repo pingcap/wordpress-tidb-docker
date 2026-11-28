@@ -44,7 +44,8 @@ def main():
         tls.load_cert_chain(directory / 'collector.pem', directory / 'collector.key')
         tls.load_verify_locations(directory / 'ca.pem')
         tls.verify_mode = ssl.CERT_REQUIRED
-        env = dict(os.environ, COMPOSE_PROJECT_NAME='audit-fixture', TIDB_HOST='db.invalid',
+        env = dict(os.environ, COMPOSE_PROJECT_NAME='audit-fixture', WORDPRESS_SECRET_SOURCE_UID=str(os.getuid()),
+                   TIDB_HOST='db.invalid',
                    TIDB_USER='wp', TIDB_DB_NAME='wp', WORDPRESS_TABLE_PREFIX='wp_fixture_',
                    AUDIT_SYSLOG_HOST=host, AUDIT_SYSLOG_PORT=str(listener.getsockname()[1]),
                    AUDIT_SYSLOG_CA=str(directory / 'ca.pem'), AUDIT_SYSLOG_CERT=str(directory / 'docker-test.pem'),
