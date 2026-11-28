@@ -377,6 +377,7 @@ def main():
             with opener.open('https://localhost:8443/wp-login.php', data=login_data, timeout=10):
                 pass
             assert b'wp-admin-bar-logout' in request('/wp-admin/')[1], 'Fixture login failed before rotation'
+            dc('up', '--no-recreate', '--no-deps', '--wait', '--wait-timeout', '90', 'wordpress')
             run(['python3', 'scripts/verify-salts.py'], cwd=root)
             run(['python3', 'scripts/setup.py', '--rotate-salts'], cwd=root)
             assert run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False).returncode != 0, 'Stale live salts reported verified'
