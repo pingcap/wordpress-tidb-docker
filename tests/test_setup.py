@@ -52,6 +52,37 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual((self.root / 'secrets/wp_salts.json').read_bytes(), salts)
         self.assertEqual((self.root / 'secrets/wp_salts.json').stat().st_mode & 0o777, 0o600)
 
+    def test_ca_rollover_keeps_audit_identity_and_rejects_unrelated_input(self):
+        self.assertEqual(self.run_setup().returncode, 0)
+        certs = []
+        for name in ('current', 'next'):
+            key, cert = self.root / (name + '.key'), self.root / (name + '.pem')
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                            '-days', '1', '-subj', '/CN=' + name, '-addext', 'basicConstraints=critical,CA:TRUE',
+                            '-keyout', str(key), '-out', str(cert)], capture_output=True, check=True)
+            certs.append(cert)
+        secret_dir = self.root / 'secrets'
+        ca = secret_dir / 'tidb_ca.pem'
+        key = secret_dir / 'audit_hmac_key'
+        self.assertEqual(self.run_setup('--database-ca', certs[0]).returncode, 0)
+        self.assertEqual(ca.read_bytes(), certs[0].read_bytes())
+        audit = key.read_bytes()
+        self.assertRegex(audit, rb'^[0-9a-f]{64}\n$')
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        both = self.root / 'rollover.pem'
+        both.write_bytes(certs[0].read_bytes() + certs[1].read_bytes())
+        self.assertEqual(self.run_setup('--database-ca', both).returncode, 0)
+        self.assertEqual(ca.read_bytes(), both.read_bytes())
+        self.assertEqual(self.run_setup('--rotate-salts').returncode, 0)
+        self.assertEqual(self.run_setup('--database-ca', certs[1]).returncode, 0)
+        self.assertEqual(key.read_bytes(), audit)
+        self.assertNotEqual(self.run_setup('--database-ca', self.root / 'next.key').returncode, 0)
+        self.assertEqual(ca.read_bytes(), certs[1].read_bytes())
+        key.unlink()
+        self.assertNotEqual(self.run_setup('--database-ca', certs[0]).returncode, 0)
+        self.assertFalse(key.exists())
+        self.assertEqual(ca.read_bytes(), certs[1].read_bytes())
+
     def test_symlink_secret_directory_is_rejected(self):
         (self.root / 'destination').mkdir()
         (self.root / 'secrets').symlink_to(self.root / 'destination')

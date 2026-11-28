@@ -6,7 +6,7 @@ exec 9<.
 flock -x 9
 temp=$(mktemp -d .stage-XXXXXXXX)
 trap 'rm -rf -- "$temp"' EXIT
-for name in db_password wp_salts.json; do
+for name in db_password wp_salts.json audit_hmac_key tidb_ca.pem; do
     file=/secret-source/$name
     if [ ! -f "$file" ] || [ -L "$file" ]; then
         echo "Expected a regular source file for $name" >&2
@@ -18,6 +18,6 @@ for name in db_password wp_salts.json; do
     esac
     install -m 0440 "$file" "$temp/$name"
 done
-for name in db_password wp_salts.json; do
+for name in db_password wp_salts.json audit_hmac_key tidb_ca.pem; do
     mv -fT "$temp/$name" "$name"
 done
