@@ -245,7 +245,8 @@ def main():
             # network. Subsequent web/media/login tests run on real TLS TiDB.
             env = (root / '.env').read_text().replace('TIDB_HOST=db\n', 'TIDB_HOST=tidb\n').replace('TIDB_PORT=3306\n', 'TIDB_PORT=4000\n')
             (root / '.env').write_text(env)
-            dc('up', '-d', '--no-deps', '--force-recreate', 'database-gateway', 'db-relay', 'wordpress')
+            dc('up', '-d', '--wait', '--wait-timeout', '90', '--no-deps', '--force-recreate',
+               'database-gateway', 'db-relay', 'wordpress')
             for attempt in range(30):
                 if dc('exec', '-T', 'wordpress', 'php', '-r', connection, check=False).returncode == 0:
                     break
