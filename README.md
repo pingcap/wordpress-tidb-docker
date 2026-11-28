@@ -19,7 +19,7 @@ A local HTTPS WordPress deployment backed by a **dedicated TiDB database and acc
    python3 scripts/setup.py
    ```
 
-   Setup generates unique project, database and table-prefix names, eight independent signing keys, and a random database password. It refuses to overwrite existing settings. It never prints secrets.
+   Setup generates unique project, database and table-prefix names, eight independent signing keys, and a random database password. It refuses to overwrite existing settings. It never prints secrets. Setup records your numeric UID as `WORDPRESS_SECRET_SOURCE_UID`. If you use rootless Docker, set this to `0` when the engine maps your host account to container root. For remapped engines, the source owner must be mapped into the container; keep the source files owner-only.
 
 2. Set `TIDB_HOST` and `TIDB_USER` in `.env`. Keep the generated database name and table prefix. Database names must contain letters/numbers only, avoiding wildcard semantics in database grants. Each installation needs a separate database and account; a prefix alone is not an isolation boundary.
 
@@ -53,11 +53,11 @@ A local HTTPS WordPress deployment backed by a **dedicated TiDB database and acc
 
 - HTTPS terminates at Caddy; no HTTP port is published. The internal HTTP hop uses a private Docker network. Caddy overwrites the forwarded protocol header and WordPress forces HTTPS for administration.
 - The database drop-in configures the CA bundle and peer/hostname verification before connecting. It requires a negotiated TLS cipher and validates schema-scoped grants before permitting WordPress queries. Initial connections and reconnects use the same policy. Connection failures return a generic error, without credentials or host details.
-- All four services run as non-root with dropped capabilities, no-new-privileges, a read-only root filesystem, bounded CPU/memory/PIDs and rotated logs. Health checks check process readiness, not database availability. Relay health checks use private Unix sockets in a bounded temporary filesystem; they do not reserve TCP ports or open database sessions.
+- The four long-running services run as non-root with dropped capabilities, no-new-privileges, a read-only root filesystem, bounded CPU/memory/PIDs and rotated logs. Health checks check process readiness, not database availability. Relay health checks use private Unix sockets in a bounded temporary filesystem; they do not reserve TCP ports or open database sessions.
 - WordPress core, configuration and plugins are built into the image. Uploads and private security state use separate writable volumes; Apache refuses uploaded PHP and symlinks without disabling normal site permalinks. Symlink checks are defense in depth, not protection against an attacker already able to run code as the application user. Dashboard file editing, plugin/theme installation and automatic file modifications are disabled. Updates require rebuilding and replacing the image. Startup requires both the DB drop-in and audit plugin.
 - Apache accepts application requests only from the current `proxy` service address, resolved through Docker DNS on each request. The base image's broad `mod_remoteip` trust is disabled so forwarded input cannot replace the peer used for this check. Only the static health check accepts local connections. Caddy overwrites the HTTPS and client-address headers. Do not attach untrusted services with the `proxy` network alias or enable a module that rewrites Apache's peer address; the Docker daemon and network administrators remain trusted. This check does not encrypt the private proxy-to-application hop.
 - The compatibility plugin is pinned at Git commit `3c714b9145cf5e05da821266404317e1b0f68eee` and its PHP file is verified against SHA-256 `aa234d6c8fe89d1c9fea7804d9099d03c5ed4dea106015cb24131d04291fe0dc` during the build. A missing or modified submodule fails the build. There is no host source-code bind mount.
-- Database passwords and signing keys are read from read-only secret mounts, never environment variables or image layers. Local Compose secrets are files, **not an encrypted secret manager**. The parent `secrets/` directory is owner-only (`0700`); its files are readable inside the non-root containers. Protect the host with disk encryption and restricted Docker access. For production, use an encrypted secret manager and equivalent mounts.
+- Host secret files are mode `0600` inside an owner-only directory. Before WordPress starts, a one-shot helper runs as the source owner with group 33, a read-only source mount, all capabilities dropped, and networking disabled. It stages the two files as `0440` in a project-scoped Docker volume. WordPress mounts this volume read-only as UID/GID 33. Protect the host and Docker storage with disk encryption and restricted Docker access. For production, use an encrypted secret manager and equivalent mounts.
 - Image versions and digests are pinned. Review and update them regularly, rebuild, test, then recreate containers. Pinning prevents unexpected changes; it does not replace security updates.
 
 ### Database egress
@@ -96,21 +96,32 @@ Back up the TiDB database, uploads and security-state volumes, `.env`, signing k
 
 ### Rotation
 
-To rotate WordPress signing keys and invalidate existing login sessions, complete all three steps in this checkout. The first step only prepares a new host file and does not restart anything:
+To rotate WordPress signing keys and invalidate existing login sessions, prepare the owner-only source file, stage it, then verify the running service. Staging makes the new keys available to WordPress immediately:
 
 ```sh
 python3 scripts/setup.py --rotate-salts
-docker compose up -d --force-recreate wordpress
+docker compose run --rm --no-deps stage-secrets
+docker compose up -d --no-deps --force-recreate wordpress
 python3 scripts/verify-salts.py
 ```
 
 Wait for WordPress to become healthy before verification. The verifier checks this checkout's Compose project/service identity and compares the prepared file with the running container's mounted secret without printing keys or fingerprints. A stale mount, stopped/unhealthy service, or unexpected project fails verification. Finally, confirm that a previously logged-in browser must log in again and that a fresh login works. Do not report revocation complete merely because file generation succeeded. Interrupted replacement removes its own temporary file; a process killed before cleanup can still leave a `secrets/salts-*` file. Keep that directory private, investigate any such file, and remove only confirmed unused temporary files.
 
-For database credentials, create a replacement schema-scoped account, securely replace `secrets/db_password` while keeping the parent directory private, update only `TIDB_USER`, recreate WordPress, verify database access, then revoke the old account. Recreate containers after replacing a file-backed secret so Docker remounts its new inode. Investigate and rotate credentials if an older public deployment or writable plugin was compromised; changing this repository cannot revoke previously exposed credentials.
+For database credentials, create a replacement schema-scoped account, replace `secrets/db_password` with an owner-only file and update `TIDB_USER`. During the cutover, stop WordPress, run `docker compose run --rm --no-deps stage-secrets`, recreate WordPress and verify database access before revoking the old account. Investigate and rotate credentials if an older public deployment or writable plugin was compromised; changing this repository cannot revoke previously exposed credentials.
 
 ### Existing deployments
 
 This hardening changes the original `http://localhost` setup to `https://localhost:8443`, requires a dedicated schema/account and unique table prefix, and replaces writable code with an image build. Back up first. Migrate existing tables to the dedicated schema and preserve or deliberately migrate table prefixes; changing a prefix without migrating tables makes WordPress appear uninstalled. Migrate uploads into the new project-scoped uploads volume and update WordPress `home`/`siteurl` to the HTTPS URL. Include reviewed custom plugins/themes in the Dockerfile rather than enabling dashboard writes. Validate the migration in a separate project before cutover.
+
+For deployments initialized with mode-0444 secret files, use the following one-time migration while preparing the updated images. Run these commands as the original owner of `secrets/`. Add `WORDPRESS_SECRET_SOURCE_UID` to the existing `.env` with the numeric output of `id -u`, or `0` for a rootless engine mapping that account to root. Preserve the existing project name and schedule a brief cutover. The file contents and existing sessions are preserved.
+
+```sh
+docker compose stop wordpress
+chmod 0700 secrets
+chmod 0600 secrets/db_password secrets/wp_salts.json
+docker compose up --build -d
+python3 scripts/verify-salts.py
+```
 
 For an existing deployment that predates isolated gateway networks, schedule a short outage, back up, run `docker compose down` **without `--volumes`**, then `docker compose up --build -d`. Docker must recreate the old bridge networks to apply the new gateway mode; merely rebuilding the application does not change an existing network's isolation. Preserve the project name and all data volumes. Confirm HTTPS, database access and the network checks before declaring the deployment updated.
 
@@ -118,7 +129,7 @@ For an existing deployment that predates isolated gateway networks, schedule a s
 
 The shipped configuration is local-only. Public hosting requires a reviewed deployment configuration: a real domain and publicly trusted TLS, an initialized administrator account, authentication/rate limiting at the edge, preserved database egress restrictions, external audit retention, backups and monitoring. This Compose isolation depends on Docker's bridge/firewall implementation; a different deployment platform needs equivalent controls for DNS, IPv6, host/metadata access and the fixed database destination. Validate database connectivity and denied paths on that platform. Do not merely change the host bind to `0.0.0.0`, forward port 8443, or publish the WordPress backend.
 
-The system CA bundle is intentional for TiDB Cloud's supported server authentication; TLS still verifies the hostname and certificate chain. A private-CA deployment needs a separately reviewed CA mount and certificate-rotation procedure. Do not disable verification or require client certificates on a service tier that does not support them. Likewise, file-backed Compose secrets rely on the owner-only parent directory: copying `0444` files elsewhere can expose them. Preserve that directory boundary in encrypted backups, or use a production secret manager with tested ownership mapping rather than changing file modes and preventing the non-root application from starting.
+The system CA bundle is intentional for TiDB Cloud's supported server authentication; TLS still verifies the hostname and certificate chain. A private-CA deployment needs a separately reviewed CA mount and certificate-rotation procedure. Do not disable verification or require client certificates on a service tier that does not support them.
 
 ## Verification
 

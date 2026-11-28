@@ -4,6 +4,7 @@
 !config/**
 !scripts/
 !scripts/entrypoint.sh
+!scripts/stage-secrets.sh
 !scripts/database-relay.sh
 !scripts/database-relay-health.sh
 !wordpress-tidb-compatibility-plugin/

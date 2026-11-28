@@ -33,6 +33,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(set(keys.values())), 8)
         self.assertTrue(all(len(k) == 128 for k in keys.values()))
         self.assertEqual((self.root / 'secrets').stat().st_mode & 0o777, 0o700)
+        for name in ('db_password', 'wp_salts.json'):
+            self.assertEqual((self.root / 'secrets' / name).stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.root / '.env').stat().st_mode & 0o777, 0o600)
         self.assertNotEqual(self.run_setup().returncode, 0)
         self.assertEqual((self.root / '.env').read_text(), env)
@@ -48,6 +50,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((self.root / '.env').read_bytes(), env)
         self.assertEqual((self.root / 'secrets/db_password').read_bytes(), password)
         self.assertNotEqual((self.root / 'secrets/wp_salts.json').read_bytes(), salts)
+        self.assertEqual((self.root / 'secrets/wp_salts.json').stat().st_mode & 0o777, 0o600)
 
     def test_symlink_secret_directory_is_rejected(self):
         (self.root / 'destination').mkdir()

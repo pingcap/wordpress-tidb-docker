@@ -40,7 +40,8 @@ def main():
         project = 'wpsecurity' + secrets.token_hex(5)
         password = (root / 'secrets/db_password').read_text().strip()
         root_password = secrets.token_urlsafe(48)
-        (root / '.env').write_text(f'COMPOSE_PROJECT_NAME={project}\nTIDB_HOST=db\nTIDB_PORT=3306\n'
+        (root / '.env').write_text(f'COMPOSE_PROJECT_NAME={project}\nWORDPRESS_SECRET_SOURCE_UID={os.getuid()}\n'
+                                  'TIDB_HOST=db\nTIDB_PORT=3306\n'
                                   'TIDB_USER=wpfixture\nTIDB_DB_NAME=wordpresstest\nWORDPRESS_TABLE_PREFIX=wptest_\n')
         fixture = root / 'test-fixtures'
         fixture.mkdir()
@@ -151,6 +152,9 @@ def main():
             else:
                 raise AssertionError('Fixture did not become available: ' + result.stderr)
             print('Verified TLS database connection succeeds.', flush=True)
+            for name in ('db_password', 'wp_salts.json'):
+                mode = dc('exec', '-T', 'wordpress', 'stat', '-c', '%a:%g', f'/run/secrets/{name}')
+                assert mode.stdout.strip() == '440:33'
             state_tests = dc('exec', '-T', 'wordpress', 'php', '/opt/security-state-test.php')
             assert 'concurrency passed' in state_tests.stdout
             print(state_tests.stdout.strip(), flush=True)
@@ -374,6 +378,7 @@ def main():
             run(['python3', 'scripts/verify-salts.py'], cwd=root)
             run(['python3', 'scripts/setup.py', '--rotate-salts'], cwd=root)
             assert run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False).returncode != 0, 'Stale live salts reported verified'
+            dc('run', '--rm', '--no-deps', 'stage-secrets')
             dc('up', '-d', '--no-deps', '--force-recreate', 'wordpress')
             for attempt in range(45):
                 verification = run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False)
