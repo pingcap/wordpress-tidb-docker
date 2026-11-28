@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the real images with disposable TLS MySQL and TiDB fixtures."""
+import base64
 import json
 import http.cookiejar
 import os
@@ -376,6 +377,27 @@ def main():
             assert {'email_changed', 'password_set', 'user_capabilities_changed', 'application_password_created',
                     'application_password_login', 'application_password_revoked'} <= names_for_user
             assert 'account-audit@example.invalid' not in account_audit.stderr
+            # Make normal, cookie-free authenticated REST reads with a disposable credential.
+            create_app_password = dc('exec', '-T', 'wordpress', 'php', '-r', """
+                $_SERVER['HTTPS'] = 'on';
+                require '/opt/wordpress/wp-load.php';
+                $id = get_user_by('login', 'auditfixture')->ID;
+                $app = WP_Application_Passwords::create_new_application_password($id, ['name' => 'REST fixture']);
+                if (is_wp_error($app)) exit(1);
+                echo $app[0];
+            """)
+            basic = base64.b64encode(('auditfixture:' + create_app_password.stdout.strip()).encode()).decode()
+            rest = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+            me = urllib.request.Request('https://localhost:8443/?rest_route=/wp/v2/users/me',
+                                        headers={'Authorization': 'Basic ' + basic})
+            for _ in range(8):
+                with rest.open(me, timeout=10) as response:
+                    assert response.status == 200 and json.load(response)['id'] == fixture_user_id
+            ledger = dc('exec', '-T', 'wordpress', 'cat', '/var/lib/wordpress-security/application-login.json')
+            state = json.loads(ledger.stdout)
+            assert state['total'] == 0 and not state['accounts'] and not state['sources']
+            assert state['window'] > 0, 'Core authentication did not enter the API admission hook'
+
             role_audit = dc('exec', '-T', 'wordpress', 'php', '-r',
                'require "/opt/wordpress/wp-load.php"; wp_set_current_user(1); '
                '$name=$wpdb->get_blog_prefix()."user_roles"; $roles=get_option($name); '
