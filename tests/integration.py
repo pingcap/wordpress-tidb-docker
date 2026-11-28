@@ -33,8 +33,9 @@ def main():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 8443))
     with tempfile.TemporaryDirectory(prefix='wordpress-security-') as directory:
-        root = Path(directory)
-        shutil.copytree(SOURCE, root, dirs_exist_ok=True,
+        # copytree copies the checkout's mode too. Keep the private parent intact.
+        root = Path(directory) / 'checkout'
+        shutil.copytree(SOURCE, root,
                         ignore=shutil.ignore_patterns('.git', '.env', 'secrets', '__pycache__'))
         run(['python3', 'scripts/setup.py'], cwd=root)
         project = 'wpsecurity' + secrets.token_hex(5)
