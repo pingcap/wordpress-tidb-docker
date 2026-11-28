@@ -10,11 +10,10 @@ KEYS = ('AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY',
         'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT')
 
 
-def create(path, text, mode):
+def create(path, text):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as output:
         output.write(text)
-    path.chmod(mode)
 
 
 def main():
@@ -34,7 +33,7 @@ def main():
             parser.error('initialize this deployment before rotating its signing keys')
         temp = secret_dir / ('salts-' + secrets.token_hex(8))
         try:
-            create(temp, salts, 0o444)
+            create(temp, salts)
             os.replace(temp, salt_file)
         finally:
             temp.unlink(missing_ok=True)
@@ -45,12 +44,11 @@ def main():
         parser.error('configuration already exists; refusing to overwrite deployment data')
     suffix = secrets.token_hex(6)
     create(root / '.env', f'COMPOSE_PROJECT_NAME=wordpress-{suffix}\n'
+           f'WORDPRESS_SECRET_SOURCE_UID={os.getuid()}\n'
            'TIDB_HOST=\nTIDB_PORT=4000\nTIDB_USER=\n'
-           f'TIDB_DB_NAME=wordpress{suffix}\nWORDPRESS_TABLE_PREFIX=wp_{suffix}_\n', 0o600)
-    # Parent directory is owner-only. Files are readable inside non-root containers;
-    # Compose file-backed secrets cannot remap uid/gid permissions on Linux.
-    create(secret_dir / 'db_password', secrets.token_urlsafe(48) + '\n', 0o444)
-    create(salt_file, salts, 0o444)
+           f'TIDB_DB_NAME=wordpress{suffix}\nWORDPRESS_TABLE_PREFIX=wp_{suffix}_\n')
+    create(secret_dir / 'db_password', secrets.token_urlsafe(48) + '\n')
+    create(salt_file, salts)
     print('Created .env and secrets. Configure the dedicated TiDB account as described in README.md.')
 
 
