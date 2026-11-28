@@ -53,6 +53,8 @@ def main():
             '<?php require "/opt/wordpress/wp-load.php"; '
             'if (get_current_user_id() !== 1) { http_response_code(403); exit; } '
             'switch ($_GET["case"] ?? "") { '
+            'case "client-bucket": $context=deployment_login_context(""); '
+            'echo substr($context["source_tag"],0,2); exit; '
             'case "query": $wpdb->query("SELECT * FROM nonexistent_' + token + '"); break; '
             'case "connect": $before = getenv("TIDB_USER"); putenv("TIDB_USER=fixture.root"); '
             '$wpdb->db_connect(false); putenv("TIDB_USER=" . $before); break; '
@@ -394,10 +396,10 @@ def main():
                 with rest.open(me, timeout=10) as response:
                     assert response.status == 200 and json.load(response)['id'] == fixture_user_id
             def fixture_bucket(flow):
-                result = dc('exec', '-T', 'wordpress', 'php', '-r',
-                            '$files=glob("/var/lib/wordpress-security/" . $argv[1] . "-??.json"); '
-                            'if (count($files) !== 1) exit(1); echo $files[0];', flow)
-                return result.stdout.strip()
+                status, body = request('/security-probe.php?case=client-bucket')
+                suffix = body.decode()
+                assert status == 200 and len(suffix) == 2 and all(c in '0123456789abcdef' for c in suffix)
+                return f'/var/lib/wordpress-security/{flow}-{suffix}.json'
 
             ledger = dc('exec', '-T', 'wordpress', 'cat', fixture_bucket('application'))
             state = json.loads(ledger.stdout)
