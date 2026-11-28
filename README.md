@@ -84,7 +84,9 @@ All HTTP POST actions through `wp-login.php`, including login and account recove
 
 Exhausted budgets return HTTP `429` with `Retry-After` and recover after the window expires; there is no persistent account lockout. Missing, malformed or busy admission storage returns a generic `503` before authentication. A file lock makes admissions atomic across PHP processes, and state/lock waiting are bounded. Only the first denial per window and a later aggregate denial count are added to the audit stream. Denied identifiers cannot grow the state indefinitely. Login-form GETs and trusted CLI operations remain available.
 
-This is admission control for one Compose deployment, not bot protection or a distributed rate-limit service. It does not cover custom plugin authentication or application-password endpoints. XML-RPC is disabled. Before public hosting, add edge limits, review any additional authentication paths and expected traffic, and monitor availability: a sustained attack can consume the shared budget. Do not weaken source attribution or expose the backend to bypass a limit.
+HTTP Basic application-password authentication on the WordPress REST API uses a separate window with the same account, source and deployment limits. Each request reserves a slot before WordPress looks up the account. Successful authentication releases that slot so sequential authenticated requests can continue. Failures and concurrent checks consume slots until the window expires. Cookie-authenticated requests and public REST reads use their usual authentication flow.
+
+These limits apply to one Compose deployment. Plugins with their own authentication mechanisms need separate review. XML-RPC is disabled. Before public hosting, add edge limits, review any additional authentication paths and expected traffic, and monitor availability: a sustained attack can consume the shared budget. Do not weaken source attribution or expose the backend to bypass a limit.
 
 XML-RPC and web-triggered cron are disabled. If scheduled WordPress tasks are required, arrange a host scheduler to run this command every five minutes:
 

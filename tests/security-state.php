@@ -49,6 +49,25 @@ try {
     $retry = deployment_admit_login(md5('s'), md5('a'), 1060, $path);
     check($retry['allowed'] && $retry['summary'] === 2, 'Window did not recover or summarize');
 
+    $app_path = $root . '/application-login.json';
+    $source = md5('source');
+    $account = md5('application account');
+    $held = deployment_admit_login($source, $account, 1000, $app_path);
+    for ($i = 0; $i < 8; ++$i) {
+        $slot = deployment_admit_login($source, $account, 1001, $app_path);
+        check($slot['allowed'], 'Successful API calls consumed the entire budget');
+        deployment_release_application_login($app_path, $source, $account, $slot['window']);
+    }
+    $state = json_decode(file_get_contents($app_path), true);
+    check($state['total'] === 1 && $state['accounts'][$account] === 1, 'Another charge was lost');
+    $new = deployment_admit_login($source, $account, 1060, $app_path);
+    deployment_release_application_login($app_path, $source, $account, $held['window']);
+    check(json_decode(file_get_contents($app_path), true)['total'] === 1, 'Late success released a newer admission');
+    deployment_release_application_login($app_path, $source, $account, $new['window']);
+    $state = json_decode(file_get_contents($app_path), true);
+    check($state['total'] === 0 && !$state['sources'] && !$state['accounts'], 'Empty API buckets retained');
+    check(json_decode(file_get_contents($path), true)['total'] === 1, 'Browser and API budgets interfered');
+
     reset_state($path);
     for ($i = 0; $i < 20; ++$i) {
         check(deployment_admit_login(md5('s'), md5('a' . $i), 2000, $path)['allowed'], 'Early source refusal');
