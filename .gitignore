@@ -5,3 +5,4 @@ secrets/
 *.pem
 *.key
 __pycache__/
+.audit-fixture-*/

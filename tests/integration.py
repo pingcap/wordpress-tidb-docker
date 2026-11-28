@@ -567,6 +567,21 @@ def main():
                         f'{php_login_bucket}=>0600, '
                         '"/var/lib/wordpress-security/privileged.jsonl"=>0600] as $path=>$mode) '
                         '{ if ((fileperms($path)&0777)!==$mode || fileowner($path)!==33) exit(1); }')
+            marker = 'route-fixture-' + secrets.token_hex(8)
+            for path in ('/wp-login.php?fixture=' + marker,
+                         '/wp-admin/user-new.php?fixture=' + marker,
+                         '/wp-admin/user-edit.php?fixture=' + marker,
+                         '/wp-json/wp/v2/users/42/application-passwords/' + marker,
+                         '/index.php?rest_route=/wp/v2/' + marker, '/' + marker):
+                request(path)
+            proxy_output = dc('logs', '--no-color', '--no-log-prefix', 'proxy').stdout
+            assert marker not in proxy_output, 'Access logs retained a private query or path segment'
+            entries = [json.loads(line) for line in proxy_output.splitlines() if line.startswith('{')]
+            access = [entry for entry in entries if entry.get('logger', '').startswith('http.log.access')]
+            routes = {entry.get('route') for entry in access}
+            assert {'/wp-login.php', '/wp-admin/user-new.php', '/wp-admin/user-edit.php',
+                    '/wp-json/wp/v2/users/:id/application-passwords/*', 'other'} <= routes
+            assert any(entry.get('route') == '/index.php' and entry.get('rest_via_query') for entry in access)
             final_logs = dc('logs', '--no-color', 'wordpress').stdout
             assert 'login_throttle_summary' in final_logs and 'audit_storage_unavailable' not in final_logs
             print('Installation, reconnect, HTTPS, immutable code, uploads, audit redaction and loopback binding passed.', flush=True)
