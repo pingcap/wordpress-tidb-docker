@@ -45,6 +45,8 @@ https://localhost:8443 {
         /xmlrpc.php                       /xmlrpc.php
         /wp-admin/admin-ajax.php          /wp-admin/admin-ajax.php
         /wp-admin/users.php               /wp-admin/users.php
+        /wp-admin/user-new.php            /wp-admin/user-new.php
+        /wp-admin/user-edit.php           /wp-admin/user-edit.php
         /wp-admin/profile.php             /wp-admin/profile.php
         /wp-admin/plugins.php             /wp-admin/plugins.php
         ~^/wp-admin(/|$)                  /wp-admin/*
