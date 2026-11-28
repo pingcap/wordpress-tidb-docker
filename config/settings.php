@@ -48,6 +48,10 @@ function deployment_settings(): array {
     if (count(array_unique($salts)) !== count($names)) {
         throw new RuntimeException('Signing keys must be independent');
     }
-    return compact('host', 'port', 'user', 'database', 'prefix', 'salts')
+    $auditKey = rtrim((string)@file_get_contents('/run/secrets/audit_hmac_key'), "\r\n");
+    if (!preg_match('/\A[0-9a-f]{64}\z/', $auditKey)) {
+        throw new RuntimeException('An independent deployment audit key is required');
+    }
+    return compact('auditKey', 'host', 'port', 'user', 'database', 'prefix', 'salts')
         + ['password' => rtrim($password, "\r\n")];
 }

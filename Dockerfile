@@ -10,12 +10,12 @@ RUN echo 'aa234d6c8fe89d1c9fea7804d9099d03c5ed4dea106015cb24131d04291fe0dc  /tmp
     && mv /tmp/tidb-compatibility.php /opt/wordpress/wp-content/mu-plugins/tidb-compatibility.php \
     && chown -R root:root /opt/wordpress \
     && chown www-data:www-data /opt/wordpress/wp-content/uploads \
-    && sed -i 's/Listen 80/Listen 8080/' /etc/apache2/ports.conf \
+    && printf 'Listen 8080 https\n' > /etc/apache2/ports.conf \
     && a2dissite 000-default \
     && a2dismod -f autoindex \
     && a2disconf remoteip \
     && a2dismod remoteip \
-    && a2enmod headers \
+    && a2enmod headers ssl \
     && mkdir -p /var/lib/wordpress-security \
     && chown 33:33 /var/lib/wordpress-security \
     && chmod 0700 /var/lib/wordpress-security \
@@ -28,6 +28,9 @@ COPY config/security-audit.php /opt/wordpress/wp-content/mu-plugins/security-aud
 COPY config/settings.php config/db-connection.php config/healthcheck.php config/audit.php /opt/security/
 COPY config/security-storage.php config/login-limits.php /opt/security/
 COPY scripts/entrypoint.sh /usr/local/bin/security-entrypoint
+COPY --chmod=0555 scripts/stage-secrets.sh /usr/local/bin/stage-secrets
+# A new project volume inherits this group and mode from the image.
+RUN install -d -m 2770 -o root -g 33 /run/secrets && touch /run/secrets/.volume-init
 RUN chmod 0555 /usr/local/bin/security-entrypoint \
     && printf 'ok\n' > /opt/wordpress/healthz.txt
 WORKDIR /opt/wordpress

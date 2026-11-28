@@ -3,6 +3,7 @@
 import base64
 import json
 import http.cookiejar
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -41,7 +42,8 @@ def main():
         project = 'wpsecurity' + secrets.token_hex(5)
         password = (root / 'secrets/db_password').read_text().strip()
         root_password = secrets.token_urlsafe(48)
-        (root / '.env').write_text(f'COMPOSE_PROJECT_NAME={project}\nTIDB_HOST=db\nTIDB_PORT=3306\n'
+        (root / '.env').write_text(f'COMPOSE_PROJECT_NAME={project}\nWORDPRESS_SECRET_SOURCE_UID={os.getuid()}\n'
+                                  'TIDB_HOST=db\nTIDB_PORT=3306\n'
                                   'TIDB_USER=wpfixture\nTIDB_DB_NAME=wordpresstest\nWORDPRESS_TABLE_PREFIX=wptest_\n')
         fixture = root / 'test-fixtures'
         fixture.mkdir()
@@ -77,6 +79,7 @@ def main():
                                          'ssl-cert="/tls/server.crt"\nssl-key="/tls/server.key"\n')
         run(['openssl', 'x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key',
              '-CAcreateserial', '-out', 'server.crt', '-days', '1', '-sha256', '-extfile', 'extensions'], cwd=fixture)
+        run(['python3', 'scripts/setup.py', '--database-ca', str(fixture / 'ca.crt')], cwd=root)
         for name in ['server.key', 'server.crt', 'ca.crt', 'untrusted.crt', 'root-password']:
             (fixture / name).chmod(0o444)
         with (root / 'Dockerfile').open('a') as output:
@@ -154,6 +157,10 @@ def main():
             else:
                 raise AssertionError('Fixture did not become available: ' + result.stderr)
             print('Verified TLS database connection succeeds.', flush=True)
+            for name in ('db_password', 'wp_salts.json', 'audit_hmac_key', 'tidb_ca.pem',
+                         'wp_origin_ca', 'wp_origin_cert', 'wp_origin_key'):
+                mode = dc('exec', '-T', 'wordpress', 'stat', '-c', '%a:%g', f'/run/secrets/{name}')
+                assert mode.stdout.strip() == '440:33'
             state_tests = dc('exec', '-T', 'wordpress', 'php', '/opt/security-state-test.php')
             assert 'concurrency passed' in state_tests.stdout
             print(state_tests.stdout.strip(), flush=True)
@@ -196,9 +203,9 @@ def main():
                 raise AssertionError('Fixed relay did not recover after gateway recreation')
             connect('-e', 'TIDB_HOST=wrongdb', expect=False)
             result = dc('run', '--rm', '--no-deps', '--volume',
-                        str(fixture / 'untrusted.crt') + ':/etc/ssl/certs/ca-certificates.crt:ro',
+                        str(fixture / 'untrusted.crt') + ':/run/secrets/tidb_ca.pem:ro',
                         '--entrypoint', 'php', 'wordpress', '-r', connection, check=False)
-            assert result.returncode != 0, 'Untrusted database certificate accepted'
+            assert result.returncode != 0, 'Database certificate signed only by the system trust store was accepted'
             connect('-e', 'TIDB_USER=fixture.root', expect=False)
             connect('-e', 'TIDB_DB_NAME=test', expect=False)
             connect('-e', 'WORDPRESS_TABLE_PREFIX=wp_', expect=False)
@@ -243,7 +250,8 @@ def main():
             # network. Subsequent web/media/login tests run on real TLS TiDB.
             env = (root / '.env').read_text().replace('TIDB_HOST=db\n', 'TIDB_HOST=tidb\n').replace('TIDB_PORT=3306\n', 'TIDB_PORT=4000\n')
             (root / '.env').write_text(env)
-            dc('up', '-d', '--no-deps', '--force-recreate', 'database-gateway', 'db-relay', 'wordpress')
+            dc('up', '-d', '--wait', '--wait-timeout', '90', '--no-deps', '--force-recreate',
+               'database-gateway', 'db-relay', 'wordpress')
             for attempt in range(30):
                 if dc('exec', '-T', 'wordpress', 'php', '-r', connection, check=False).returncode == 0:
                     break
@@ -281,6 +289,17 @@ def main():
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                        urllib.request.HTTPSHandler(context=context), urllib.request.HTTPCookieProcessor(cookies))
 
+            with opener.open('https://localhost:8443/healthz', timeout=10) as edge:
+                assert "object-src 'none'" in edge.headers['Content-Security-Policy']
+                assert 'Strict-Transport-Security' not in edge.headers
+            dc('exec', '-T', 'proxy', 'curl', '--fail', '--silent', '--cacert',
+               '/run/secrets/wp_origin_ca', 'https://wordpress:8080/wp-login.php')
+            dc('exec', '-T', 'proxy', 'sh', '-ec', 'test ! -e /run/secrets/wp_origin_key')
+            wrong_trust = dc('exec', '-T', 'proxy', 'curl', '--fail', '--silent', '--cacert',
+                             '/data/caddy/pki/authorities/local/root.crt',
+                             'https://wordpress:8080/wp-login.php', check=False)
+            assert wrong_trust.returncode == 60, 'origin TLS must require the pinned identity'
+
             def request(path, headers=None):
                 try:
                     response = opener.open(urllib.request.Request('https://localhost:8443' + path, headers=headers or {}), timeout=10)
@@ -302,10 +321,12 @@ def main():
                 assert request('/security-probe.php?case=' + case) == (200, b'fixture-ok')
             # Another backend peer cannot impersonate the proxy using headers.
             direct = dc('exec', '-T', 'wordpress', 'php', '-r',
-                '$c=stream_context_create(["http"=>["ignore_errors"=>true, "header"=>'
+                '$c=stream_context_create(["ssl"=>["cafile"=>"/run/secrets/wp_origin_ca",'
+                '"peer_name"=>"wordpress","verify_peer"=>true,"verify_peer_name"=>true],'
+                '"http"=>["ignore_errors"=>true, "header"=>'
                 '"X-Forwarded-Proto: https\\r\\nX-Deployment-Client-IP: 192.0.2.1\\r\\n" . '
                 '"X-Forwarded-For: " . gethostbyname("proxy") . "\\r\\n"]]); '
-                '@file_get_contents("http://127.0.0.1:8080/wp-login.php", false, $c); '
+                '@file_get_contents("https://127.0.0.1:8080/wp-login.php", false, $c); '
                 'if (!str_contains($http_response_header[0] ?? "", "403")) exit(1);')
             for path in ['/xmlrpc.php', '/wp-cron.php', '/wp-config.php', '/healthz.txt', '/wp-content/debug.log']:
                 assert request(path)[0] == 403, 'Protected endpoint accessible: ' + path
@@ -431,8 +452,13 @@ def main():
                 pass
             assert b'wp-admin-bar-logout' in request('/wp-admin/')[1], 'Fixture login failed before rotation'
             run(['python3', 'scripts/verify-salts.py'], cwd=root)
+            salt_path = root / 'secrets/wp_salts.json'
+            before_rotation = hashlib.sha256(salt_path.read_bytes()).hexdigest()
             run(['python3', 'scripts/setup.py', '--rotate-salts'], cwd=root)
+            prepared = hashlib.sha256(salt_path.read_bytes()).hexdigest()
+            assert prepared != before_rotation
             assert run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False).returncode != 0, 'Stale live salts reported verified'
+            dc('run', '--rm', '--no-deps', 'stage-secrets')
             dc('up', '-d', '--no-deps', '--force-recreate', 'wordpress')
             for attempt in range(45):
                 verification = run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False)
