@@ -205,8 +205,14 @@ def main():
                 connect('-e', 'TIDB_HOST=' + bad_host, expect=False)
             dc('exec', '-T', 'wordpress', 'php', '-r',
                'require "/opt/security/db-connection.php"; '
-               'try { deployment_verify_grants([], "wordpresstest"); exit(1); } '
-               'catch (RuntimeException $e) {}')
+               '$account = "`wpfixture`@`%`"; '
+               '$usage = "GRANT USAGE ON *.* TO $account"; '
+               '$schema = "GRANT SELECT, INSERT ON `wordpresstest`.* TO $account"; '
+               'deployment_verify_grants([$usage, $schema], "wordpresstest"); '
+               'foreach ([[], [$schema . " WITH GRANT OPTION"], '
+               '["GRANT ALL PRIVILEGES ON wordpresstest.* TO $account"]] as $rows) { '
+               'try { deployment_verify_grants($rows, "wordpresstest"); exit(1); } '
+               'catch (RuntimeException $e) {} }')
             missing_audit = dc('run', '--rm', '--no-deps', '--volume',
                 str(fixture / 'empty-audit.php') + ':/opt/wordpress/wp-content/mu-plugins/security-audit.php:ro',
                 'wordpress', 'true', check=False)
@@ -371,6 +377,7 @@ def main():
             with opener.open('https://localhost:8443/wp-login.php', data=login_data, timeout=10):
                 pass
             assert b'wp-admin-bar-logout' in request('/wp-admin/')[1], 'Fixture login failed before rotation'
+            dc('up', '--no-recreate', '--no-deps', '--wait', '--wait-timeout', '90', 'wordpress')
             run(['python3', 'scripts/verify-salts.py'], cwd=root)
             run(['python3', 'scripts/setup.py', '--rotate-salts'], cwd=root)
             assert run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False).returncode != 0, 'Stale live salts reported verified'
