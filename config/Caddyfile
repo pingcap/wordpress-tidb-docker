@@ -36,6 +36,32 @@ https://localhost:8443 {
             }
         }
     }
+    # Use fixed route labels so path identifiers and query values stay out of logs.
+    map {path} {audit_route} {
+        /                                 /
+        /index.php                        /index.php
+        /healthz                          /healthz
+        /wp-login.php                     /wp-login.php
+        /xmlrpc.php                       /xmlrpc.php
+        /wp-admin/admin-ajax.php          /wp-admin/admin-ajax.php
+        /wp-admin/users.php               /wp-admin/users.php
+        /wp-admin/profile.php             /wp-admin/profile.php
+        /wp-admin/plugins.php             /wp-admin/plugins.php
+        ~^/wp-admin(/|$)                  /wp-admin/*
+        ~^/wp-json/wp/v2/users/[^/]+/application-passwords(/|$) /wp-json/wp/v2/users/:id/application-passwords/*
+        ~^/wp-json/wp/v2/users(/|$)       /wp-json/wp/v2/users/*
+        ~^/wp-json(/|$)                   /wp-json/*
+        ~^/wp-content/uploads(/|$)        /wp-content/uploads/*
+        ~^/wp-content(/|$)                /wp-content/*
+        ~^/wp-includes(/|$)               /wp-includes/*
+        default                           other
+    }
+    log_append <route {audit_route}
+    @restQuery {
+        path / /index.php
+        query rest_route=*
+    }
+    log_append @restQuery <rest_via_query true
     # HSTS on localhost would also change the browser's treatment of other local services.
     @dedicatedHost not host localhost 127.0.0.1 [::1]
     header @dedicatedHost Strict-Transport-Security "max-age=31536000"
