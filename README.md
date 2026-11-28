@@ -6,7 +6,7 @@ A local HTTPS WordPress deployment backed by a **dedicated TiDB database and acc
 
 - Docker Engine **28 or later**, with its normal firewall rules enabled, and Docker Compose v2, installed from [Docker's official instructions](https://docs.docker.com/engine/install/). The isolated gateway mode requires Engine 28+. Run `sh install.sh` to check the installed engine before setup.
 - Python 3.9 or later for local configuration generation.
-- A TiDB DNS hostname with a certificate trusted by the system CA bundle and an account allowed to create a dedicated database/user. Literal IP addresses and the reserved Compose names `wordpress`, `proxy`, `db-relay`, `database-gateway` are rejected.
+- A TiDB DNS hostname with a certificate issued by the database CA you configure and an account allowed to create a dedicated database/user. Literal IP addresses and the reserved Compose names `wordpress`, `proxy`, `db-relay`, `database-gateway` are rejected.
 
 `sh install.sh` only checks prerequisites. It does not install packages, fetch signing keys, or run commands as root.
 
@@ -17,9 +17,12 @@ A local HTTPS WordPress deployment backed by a **dedicated TiDB database and acc
    ```sh
    git submodule update --init --recursive
    python3 scripts/setup.py
+   python3 scripts/setup.py --database-ca /path/to/database-ca.pem
    ```
 
    Setup generates unique project, database and table-prefix names, eight independent signing keys, and a random database password. It refuses to overwrite existing settings. It never prints secrets. Setup records your numeric UID as `WORDPRESS_SECRET_SOURCE_UID`. If you use rootless Docker, set this to `0` when the engine maps your host account to container root. For remapped engines, the source owner must be mapped into the container; keep the source files owner-only.
+
+   Obtain the current CA certificate from your database provider or administrator. The second command stores the CA and creates a separate audit HMAC key in the private secrets directory. Existing deployments can run the second command directly before upgrading. Keep the audit key in the encrypted deployment backup so that audit identifiers remain comparable.
 
 2. Set `TIDB_HOST` and `TIDB_USER` in `.env`. Keep the generated database name and table prefix. Database names must contain letters/numbers only, avoiding wildcard semantics in database grants. Each installation needs a separate database and account; a prefix alone is not an isolation boundary.
 
@@ -129,7 +132,7 @@ For an existing deployment that predates isolated gateway networks, schedule a s
 
 The shipped configuration is local-only. Public hosting requires a reviewed deployment configuration: a real domain and publicly trusted TLS, an initialized administrator account, authentication/rate limiting at the edge, preserved database egress restrictions, external audit retention, backups and monitoring. This Compose isolation depends on Docker's bridge/firewall implementation; a different deployment platform needs equivalent controls for DNS, IPv6, host/metadata access and the fixed database destination. Validate database connectivity and denied paths on that platform. Do not merely change the host bind to `0.0.0.0`, forward port 8443, or publish the WordPress backend.
 
-The system CA bundle is intentional for TiDB Cloud's supported server authentication; TLS still verifies the hostname and certificate chain. A private-CA deployment needs a separately reviewed CA mount and certificate-rotation procedure. Do not disable verification or require client certificates on a service tier that does not support them.
+The database connection verifies the configured hostname and a chain to the deployment’s selected CA. For a planned CA change, supply the current and new CA certificates together in a PEM file, run the configuration command, restage secrets, and verify a fresh database connection. Once the server has switched, repeat with the new CA alone. Signing-key and CA rotation preserve the independent audit key.
 
 ## Verification
 

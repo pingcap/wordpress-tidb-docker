@@ -75,6 +75,7 @@ def main():
                                          'ssl-cert="/tls/server.crt"\nssl-key="/tls/server.key"\n')
         run(['openssl', 'x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key',
              '-CAcreateserial', '-out', 'server.crt', '-days', '1', '-sha256', '-extfile', 'extensions'], cwd=fixture)
+        run(['python3', 'scripts/setup.py', '--database-ca', str(fixture / 'ca.crt')], cwd=root)
         for name in ['server.key', 'server.crt', 'ca.crt', 'untrusted.crt', 'root-password']:
             (fixture / name).chmod(0o444)
         with (root / 'Dockerfile').open('a') as output:
@@ -152,7 +153,7 @@ def main():
             else:
                 raise AssertionError('Fixture did not become available: ' + result.stderr)
             print('Verified TLS database connection succeeds.', flush=True)
-            for name in ('db_password', 'wp_salts.json'):
+            for name in ('db_password', 'wp_salts.json', 'audit_hmac_key', 'tidb_ca.pem'):
                 mode = dc('exec', '-T', 'wordpress', 'stat', '-c', '%a:%g', f'/run/secrets/{name}')
                 assert mode.stdout.strip() == '440:33'
             state_tests = dc('exec', '-T', 'wordpress', 'php', '/opt/security-state-test.php')
@@ -197,9 +198,9 @@ def main():
                 raise AssertionError('Fixed relay did not recover after gateway recreation')
             connect('-e', 'TIDB_HOST=wrongdb', expect=False)
             result = dc('run', '--rm', '--no-deps', '--volume',
-                        str(fixture / 'untrusted.crt') + ':/etc/ssl/certs/ca-certificates.crt:ro',
+                        str(fixture / 'untrusted.crt') + ':/run/secrets/tidb_ca.pem:ro',
                         '--entrypoint', 'php', 'wordpress', '-r', connection, check=False)
-            assert result.returncode != 0, 'Untrusted database certificate accepted'
+            assert result.returncode != 0, 'Database certificate signed only by the system trust store was accepted'
             connect('-e', 'TIDB_USER=fixture.root', expect=False)
             connect('-e', 'TIDB_DB_NAME=test', expect=False)
             connect('-e', 'WORDPRESS_TABLE_PREFIX=wp_', expect=False)

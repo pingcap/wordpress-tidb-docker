@@ -40,7 +40,7 @@ function deployment_audit(string $event, int $target = 0, array $context = []): 
 
 function deployment_login_context(string $name): array {
     $tag = function (string $kind, string $value): string {
-        return substr(hash_hmac('sha256', "wordpress-audit\0" . $kind . "\0" . $value, AUTH_SALT), 0, 32);
+        return substr(hash_hmac('sha256', "wordpress-audit\0" . $kind . "\0" . $value, DEPLOYMENT_AUDIT_KEY), 0, 32);
     };
     $context = ['account_tag' => $tag('account', strtolower(trim(substr($name, 0, 256))))];
     // Apache admits application HTTP only from the Compose proxy. Caddy
