@@ -205,8 +205,14 @@ def main():
                 connect('-e', 'TIDB_HOST=' + bad_host, expect=False)
             dc('exec', '-T', 'wordpress', 'php', '-r',
                'require "/opt/security/db-connection.php"; '
-               'try { deployment_verify_grants([], "wordpresstest"); exit(1); } '
-               'catch (RuntimeException $e) {}')
+               '$account = "`wpfixture`@`%`"; '
+               '$usage = "GRANT USAGE ON *.* TO $account"; '
+               '$schema = "GRANT SELECT, INSERT ON `wordpresstest`.* TO $account"; '
+               'deployment_verify_grants([$usage, $schema], "wordpresstest"); '
+               'foreach ([[], [$schema . " WITH GRANT OPTION"], '
+               '["GRANT ALL PRIVILEGES ON wordpresstest.* TO $account"]] as $rows) { '
+               'try { deployment_verify_grants($rows, "wordpresstest"); exit(1); } '
+               'catch (RuntimeException $e) {} }')
             missing_audit = dc('run', '--rm', '--no-deps', '--volume',
                 str(fixture / 'empty-audit.php') + ':/opt/wordpress/wp-content/mu-plugins/security-audit.php:ro',
                 'wordpress', 'true', check=False)
