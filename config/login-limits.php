@@ -1,7 +1,7 @@
 <?php
 require_once '/opt/security/security-storage.php';
 
-function deployment_read_login_state($handle, int $now): ?array {
+function deployment_read_login_state($handle, int $now, int $account_limit = 5): ?array {
     $raw = stream_get_contents($handle, 65537);
     if ($raw === false || strlen($raw) > 65536) {
         throw new RuntimeException('Invalid login admission state');
@@ -17,7 +17,7 @@ function deployment_read_login_state($handle, int $now): ?array {
             || !is_int($state['denied']) || $state['denied'] < 0 || $state['denied'] > 1000000000) {
             throw new RuntimeException('Invalid login admission state');
         }
-        foreach (['sources' => 20, 'accounts' => 5] as $field => $limit) {
+        foreach (['sources' => 20, 'accounts' => $account_limit] as $field => $limit) {
             if (!is_array($state[$field]) || count($state[$field]) > 60 || array_sum($state[$field]) !== $state['total']) {
                 throw new RuntimeException('Invalid login admission state');
             }
@@ -39,20 +39,19 @@ function deployment_write_login_state($handle, array $state): void {
     }
 }
 
-function deployment_admit_login(string $source, string $account, int $now,
-    string $path = '/var/lib/wordpress-security/login.json'): array {
+function deployment_admit_login(string $source, string $account, int $now, string $path, int $account_limit = 5): array {
     if (!preg_match('/\A[0-9a-f]{32}\z/', $source) || !preg_match('/\A[0-9a-f]{32}\z/', $account) || $now < 0) {
         throw new RuntimeException('Invalid login admission context');
     }
-    return deployment_locked($path, function ($handle) use ($source, $account, $now) {
-        $state = deployment_read_login_state($handle, $now);
+    return deployment_locked($path, function ($handle) use ($source, $account, $now, $account_limit) {
+        $state = deployment_read_login_state($handle, $now, $account_limit);
         $summary = 0;
         if ($state === null || $now - $state['window'] >= 60) {
             $summary = $state['denied'] ?? 0;
             $state = ['window' => $now, 'total' => 0, 'sources' => [], 'accounts' => [], 'denied' => 0];
         }
         $allowed = $state['total'] < 60 && ($state['sources'][$source] ?? 0) < 20
-            && ($state['accounts'][$account] ?? 0) < 5;
+            && ($state['accounts'][$account] ?? 0) < $account_limit;
         $first_denial = !$allowed && $state['denied'] === 0;
         if ($allowed) {
             ++$state['total'];
@@ -88,23 +87,47 @@ function deployment_release_application_login(string $path, string $source, stri
     });
 }
 
+function deployment_browser_login_flow(string $action): string {
+    return match ($action) {
+        'retrievepassword', 'lostpassword' => 'recovery',
+        'resetpass', 'rp' => 'reset',
+        default => 'login',
+    };
+}
+
+function deployment_login_bucket(string $flow, string $source, string $account): array {
+    if (!in_array($flow, ['login', 'recovery', 'reset', 'application'], true)
+        || !preg_match('/\A[0-9a-f]{32}\z/', $source) || !preg_match('/\A[0-9a-f]{32}\z/', $account)) {
+        throw new RuntimeException('Invalid login admission context');
+    }
+    // The source is the keyed tag of the address observed by the trusted proxy.
+    return [
+        'path' => '/var/lib/wordpress-security/' . $flow . '-' . substr($source, 0, 2) . '.json',
+        'account' => substr(hash('sha256', $source . ':' . $account), 0, 32),
+    ];
+}
+
 function deployment_guard_login(): void {
     if (PHP_SAPI === 'cli' || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
         return;
     }
-    deployment_guard_credentials($_POST['log'] ?? $_POST['user_login'] ?? '', '/var/lib/wordpress-security/login.json', false);
+    // Core normalizes the action before login_init and uses it for dispatch.
+    $flow = deployment_browser_login_flow($GLOBALS['action'] ?? '');
+    $name = $flow === 'reset' ? '' : ($_POST['log'] ?? $_POST['user_login'] ?? '');
+    deployment_guard_credentials($name, $flow);
 }
 
 function deployment_guard_application_login(bool $is_api_request): bool {
     static $checked = false;
     if ($is_api_request && !$checked && PHP_SAPI !== 'cli' && isset($_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'])) {
         $checked = true;
-        deployment_guard_credentials($_SERVER['PHP_AUTH_USER'], '/var/lib/wordpress-security/application-login.json', true);
+        deployment_guard_credentials($_SERVER['PHP_AUTH_USER'], 'application');
     }
     return $is_api_request;
 }
 
-function deployment_guard_credentials($name, string $path, bool $application): void {
+function deployment_guard_credentials($name, string $flow): void {
+    $application = $flow === 'application';
     try {
         if (!is_string($name) || strlen($name) > 256) {
             nocache_headers();
@@ -112,20 +135,24 @@ function deployment_guard_credentials($name, string $path, bool $application): v
             exit('Invalid login request.');
         }
         $context = deployment_login_context($application ? $name : sanitize_user(wp_unslash($name)));
-        $result = deployment_admit_login($context['source_tag'] ?? '', $context['account_tag'], time(), $path);
+        $bucket = deployment_login_bucket($flow, $context['source_tag'] ?? '', $context['account_tag']);
+        // Core authenticates reset completion with its reset cookie and key.
+        // At this point only the proxy source is established for that flow.
+        $result = deployment_admit_login($context['source_tag'], $bucket['account'], time(), $bucket['path'],
+            $flow === 'reset' ? 20 : 5);
         if ($result['summary']) {
             deployment_audit($application ? 'application_login_throttle_summary' : 'login_throttle_summary', 0, ['attempt_count' => $result['summary']]);
         }
         if ($result['allowed']) {
             if ($application) {
                 $released = false;
-                add_action('application_password_did_authenticate', function ($user) use (&$released, $name, $context, $path, $result) {
+                add_action('application_password_did_authenticate', function ($user) use (&$released, $name, $context, $bucket, $result) {
                     if ($released || (strcasecmp($name, $user->user_login) !== 0 && strcasecmp($name, $user->user_email) !== 0)) {
                         return;
                     }
                     $released = true;
                     try {
-                        deployment_release_application_login($path, $context['source_tag'], $context['account_tag'], $result['window']);
+                        deployment_release_application_login($bucket['path'], $context['source_tag'], $bucket['account'], $result['window']);
                     } catch (Throwable $error) {
                         deployment_audit('application_login_release_unavailable');
                     }

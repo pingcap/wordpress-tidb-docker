@@ -393,7 +393,13 @@ def main():
             for _ in range(8):
                 with rest.open(me, timeout=10) as response:
                     assert response.status == 200 and json.load(response)['id'] == fixture_user_id
-            ledger = dc('exec', '-T', 'wordpress', 'cat', '/var/lib/wordpress-security/application-login.json')
+            def fixture_bucket(flow):
+                result = dc('exec', '-T', 'wordpress', 'php', '-r',
+                            '$files=glob("/var/lib/wordpress-security/" . $argv[1] . "-??.json"); '
+                            'if (count($files) !== 1) exit(1); echo $files[0];', flow)
+                return result.stdout.strip()
+
+            ledger = dc('exec', '-T', 'wordpress', 'cat', fixture_bucket('application'))
             state = json.loads(ledger.stdout)
             assert state['total'] == 0 and not state['accounts'] and not state['sources']
             assert state['window'] > 0, 'Core authentication did not enter the API admission hook'
@@ -439,7 +445,9 @@ def main():
             def private_php(code):
                 return dc('exec', '-T', 'wordpress', 'php', '-r', code).stdout
 
-            private_php('file_put_contents("/var/lib/wordpress-security/login.json", "");')
+            login_bucket = fixture_bucket('login')
+            php_login_bucket = json.dumps(login_bucket)
+            private_php(f'file_put_contents({php_login_bucket}, "");')
             audit_before = private_php('echo hash_file("sha256", "/var/lib/wordpress-security/privileged.jsonl");')
 
             def login_attempt(name='fixture-rate-account', spoof='192.0.2.123', supplied_password=token):
@@ -473,8 +481,27 @@ def main():
                 assert login_attempt(f'fixture-other-account-{i}')[0] == 200
             assert login_attempt('fixtureadmin', supplied_password=admin_password)[0] == 429, 'Correct password bypassed source admission'
             assert private_php('echo hash_file("sha256", "/var/lib/wordpress-security/privileged.jsonl");') == audit_before, 'Anonymous noise altered privileged audit retention'
+            # Finish a normal reset through core's cookie and form, from the same fixture client.
+            reset_key = dc('exec', '-T', 'wordpress', 'php', '-r',
+                           'require "/opt/wordpress/wp-load.php"; '
+                           '$key=get_password_reset_key(get_user_by("login","auditfixture")); '
+                           'if (is_wp_error($key)) exit(1); echo $key;').stdout.strip()
+            reset_url = 'https://localhost:8443/wp-login.php?action=rp'
+            with opener.open(reset_url + '&' + urllib.parse.urlencode(
+                    {'login': 'auditfixture', 'key': reset_key}), timeout=10) as response:
+                assert response.status == 200
+            new_password = secrets.token_urlsafe(32)
+            reset_data = urllib.parse.urlencode(
+                {'rp_key': reset_key, 'pass1': new_password, 'pass2': new_password}).encode()
+            with opener.open(reset_url, data=reset_data, timeout=10) as response:
+                assert response.status == 200
+            dc('exec', '-T', 'wordpress', 'php', '-r',
+               'require "/opt/wordpress/wp-load.php"; $u=get_user_by("login","auditfixture"); '
+               'exit(wp_check_password(stream_get_contents(STDIN),$u->user_pass,$u->ID) ? 0 : 1);',
+               input=new_password)
+            audit_before = private_php('echo hash_file("sha256", "/var/lib/wordpress-security/privileged.jsonl");')
 
-            state_before = private_php('echo file_get_contents("/var/lib/wordpress-security/login.json");')
+            state_before = private_php(f'echo file_get_contents({php_login_bucket});')
             dc('up', '-d', '--no-deps', '--force-recreate', 'wordpress')
             for attempt in range(45):
                 if dc('exec', '-T', 'wordpress', 'php', '/opt/security/healthcheck.php', check=False).returncode == 0:
@@ -482,10 +509,10 @@ def main():
                 time.sleep(1)
             else:
                 raise AssertionError('WordPress unavailable after security-state persistence check')
-            assert private_php('echo file_get_contents("/var/lib/wordpress-security/login.json");') == state_before, 'Recreate reset login budgets'
+            assert private_php(f'echo file_get_contents({php_login_bucket});') == state_before, 'Recreate reset login budgets'
             assert private_php('echo hash_file("sha256", "/var/lib/wordpress-security/privileged.jsonl");') == audit_before, 'Recreate lost retained audit'
 
-            private_php('file_put_contents("/var/lib/wordpress-security/login.json", "{broken");')
+            private_php(f'file_put_contents({php_login_bucket}, "{{broken");')
             unavailable = login_attempt('fixtureadmin', supplied_password=admin_password)
             assert unavailable[0] == 503 and b'Login is temporarily unavailable' in unavailable[2], 'Broken state did not refuse authentication'
             assert token.encode() not in unavailable[2] and password.encode() not in unavailable[2]
@@ -494,7 +521,7 @@ def main():
             saved_state = json.loads(state_before)
             saved_state['window'] = int(time.time()) - 61
             dc('exec', '-T', 'wordpress', 'php', '-r',
-               'file_put_contents("/var/lib/wordpress-security/login.json", stream_get_contents(STDIN));',
+               f'file_put_contents({php_login_bucket}, stream_get_contents(STDIN));',
                input=json.dumps(saved_state, separators=(',', ':')))
             cookies.clear()
             request('/wp-login.php')
@@ -506,7 +533,7 @@ def main():
             assert 'login_failure' not in protected and 'login_rate_limited' not in protected
             assert token not in protected and admin_password not in protected and password not in protected
             private_php('foreach (["/var/lib/wordpress-security"=>0700, '
-                        '"/var/lib/wordpress-security/login.json"=>0600, '
+                        f'{php_login_bucket}=>0600, '
                         '"/var/lib/wordpress-security/privileged.jsonl"=>0600] as $path=>$mode) '
                         '{ if ((fileperms($path)&0777)!==$mode || fileowner($path)!==33) exit(1); }')
             final_logs = dc('logs', '--no-color', 'wordpress').stdout

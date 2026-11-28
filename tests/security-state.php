@@ -40,6 +40,32 @@ function finish($child): string {
     return $output;
 }
 try {
+    $source_a = str_repeat('a', 32);
+    $source_b = 'aa' . str_repeat('b', 30);
+    $name = md5('fixture account');
+    $a = deployment_login_bucket('login', $source_a, $name);
+    $b = deployment_login_bucket('login', $source_b, $name);
+    check($a['path'] === $b['path'] && $a['account'] !== $b['account'], 'Source isolation within a file');
+    $shared = $root . '/' . basename($a['path']);
+    for ($i = 0; $i < 5; ++$i) {
+        check(deployment_admit_login($source_a, $a['account'], 900, $shared)['allowed'], 'Fixture admission');
+    }
+    check(deployment_admit_login($source_b, $b['account'], 900, $shared)['allowed'], 'Independent source admission');
+    $empty_name = md5('');
+    $reset = deployment_login_bucket(deployment_browser_login_flow('rp'), $source_a, $empty_name);
+    $other_reset = deployment_login_bucket(deployment_browser_login_flow('resetpass'), $source_b, $empty_name);
+    check($reset['account'] !== $other_reset['account'], 'Independent recovery clients');
+    $reset_path = $root . '/' . basename($reset['path']);
+    for ($i = 0; $i < 20; ++$i) {
+        check(deployment_admit_login($source_a, $reset['account'], 900, $reset_path, 20)['allowed'], 'Reset source allowance');
+    }
+    check(!deployment_admit_login($source_a, $reset['account'], 901, $reset_path, 20)['allowed'], 'Reset source cap');
+    check(deployment_admit_login($source_b, $other_reset['account'], 901, $reset_path, 20)['allowed'], 'Independent reset allowance');
+    check($reset['path'] !== $a['path'] && deployment_browser_login_flow('lostpassword') === 'recovery'
+        && deployment_browser_login_flow('retrievepassword') === 'recovery'
+        && deployment_browser_login_flow('unknown') === 'login', 'Core action grouping');
+    refused(fn() => deployment_login_bucket('login', '', $name));
+
     for ($i = 0; $i < 5; ++$i) {
         check(deployment_admit_login(md5('s'), md5('a'), 1000, $path)['allowed'], 'Early account refusal');
     }
