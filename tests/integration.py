@@ -401,7 +401,10 @@ def main():
                 assert status == 200 and len(suffix) == 2 and all(c in '0123456789abcdef' for c in suffix)
                 return f'/var/lib/wordpress-security/{flow}-{suffix}.json'
 
-            ledger = dc('exec', '-T', 'wordpress', 'cat', fixture_bucket('application'))
+            # At this point the browser is logged out. Its two recorded login attempts
+            # and this REST client reach the proxy from the same fixture address.
+            application_bucket = '/var/lib/wordpress-security/application-' + failures[0]['source_tag'][:2] + '.json'
+            ledger = dc('exec', '-T', 'wordpress', 'cat', application_bucket)
             state = json.loads(ledger.stdout)
             assert state['total'] == 0 and not state['accounts'] and not state['sources']
             assert state['window'] > 0, 'Core authentication did not enter the API admission hook'
