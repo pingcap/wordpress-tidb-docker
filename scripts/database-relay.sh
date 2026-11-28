@@ -3,10 +3,15 @@ set -eu
 fail() { printf '%s\n' 'Invalid database relay configuration.' >&2; exit 1; }
 host=${TIDB_HOST:-}
 port=${TIDB_PORT:-}
+export LC_ALL=C
 [ "${#host}" -le 253 ] || fail
-printf '%s\n' "$host" | grep -Eq '^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$' || fail
-# A literal address bypasses the isolated network's original-hostname alias.
-printf '%s\n' "$host" | grep -Eq '[a-zA-Z]' || fail
+# Check the entire environment value before using any line-oriented utility.
+case "$host" in ''|*[!a-zA-Z0-9.-]*) fail ;; esac
+label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+number='([0-9]+|0x[0-9a-f]*)'
+printf '%s\n' "$host" | grep -Eiq "^$label([.]$label)*$" || fail
+printf '%s\n' "$host" | grep -Eiq "^$number([.]$number){0,3}$" && fail
+case "$host" in *[a-zA-Z]*) ;; *) fail ;; esac
 case "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" in
   wordpress|proxy|db-relay|database-gateway) fail ;;
 esac
