@@ -16,6 +16,7 @@ $table_prefix = $settings['prefix'];
 foreach ($settings['salts'] as $name => $value) {
     define($name, $value);
 }
+define('DEPLOYMENT_AUDIT_KEY', hex2bin($settings['auditKey']));
 unset($settings, $name, $value);
 
 define('FORCE_SSL_ADMIN', true);
