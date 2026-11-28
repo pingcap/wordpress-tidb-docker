@@ -27,7 +27,8 @@ function deployment_audit(string $event, int $target = 0, array $context = []): 
     $line = json_encode($record, JSON_UNESCAPED_SLASHES) . PHP_EOL;
     error_log($line, 3, 'php://stderr');
     if (in_array($event, ['admin_bootstrap', 'login_success', 'logout', 'user_created', 'user_deleted',
-        'role_changed', 'role_added', 'role_removed', 'password_reset', 'role_definitions_created',
+        'application_password_created', 'application_password_revoked', 'password_set', 'email_changed',
+        'user_capabilities_changed', 'role_changed', 'role_added', 'role_removed', 'password_reset', 'role_definitions_created',
         'role_definitions_changed', 'role_definitions_deleted', 'security_option_created',
         'security_option_changed', 'security_option_deleted'], true)) {
         try {
