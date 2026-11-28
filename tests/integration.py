@@ -3,6 +3,7 @@
 import base64
 import json
 import http.cookiejar
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -281,6 +282,17 @@ def main():
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                        urllib.request.HTTPSHandler(context=context), urllib.request.HTTPCookieProcessor(cookies))
 
+            with opener.open('https://localhost:8443/healthz', timeout=10) as edge:
+                assert "object-src 'none'" in edge.headers['Content-Security-Policy']
+                assert 'Strict-Transport-Security' not in edge.headers
+            dc('exec', '-T', 'proxy', 'curl', '--fail', '--silent', '--cacert',
+               '/run/secrets/wp_origin_ca', 'https://wordpress:8080/wp-login.php')
+            dc('exec', '-T', 'proxy', 'sh', '-ec', 'test ! -e /run/secrets/wp_origin_key')
+            wrong_trust = dc('exec', '-T', 'proxy', 'curl', '--fail', '--silent', '--cacert',
+                             '/data/caddy/pki/authorities/local/root.crt',
+                             'https://wordpress:8080/wp-login.php', check=False)
+            assert wrong_trust.returncode == 60, 'origin TLS must require the pinned identity'
+
             def request(path, headers=None):
                 try:
                     response = opener.open(urllib.request.Request('https://localhost:8443' + path, headers=headers or {}), timeout=10)
@@ -302,10 +314,12 @@ def main():
                 assert request('/security-probe.php?case=' + case) == (200, b'fixture-ok')
             # Another backend peer cannot impersonate the proxy using headers.
             direct = dc('exec', '-T', 'wordpress', 'php', '-r',
-                '$c=stream_context_create(["http"=>["ignore_errors"=>true, "header"=>'
+                '$c=stream_context_create(["ssl"=>["cafile"=>"/run/secrets/wp_origin_ca",'
+                '"peer_name"=>"wordpress","verify_peer"=>true,"verify_peer_name"=>true],'
+                '"http"=>["ignore_errors"=>true, "header"=>'
                 '"X-Forwarded-Proto: https\\r\\nX-Deployment-Client-IP: 192.0.2.1\\r\\n" . '
                 '"X-Forwarded-For: " . gethostbyname("proxy") . "\\r\\n"]]); '
-                '@file_get_contents("http://127.0.0.1:8080/wp-login.php", false, $c); '
+                '@file_get_contents("https://127.0.0.1:8080/wp-login.php", false, $c); '
                 'if (!str_contains($http_response_header[0] ?? "", "403")) exit(1);')
             for path in ['/xmlrpc.php', '/wp-cron.php', '/wp-config.php', '/healthz.txt', '/wp-content/debug.log']:
                 assert request(path)[0] == 403, 'Protected endpoint accessible: ' + path
@@ -431,8 +445,17 @@ def main():
                 pass
             assert b'wp-admin-bar-logout' in request('/wp-admin/')[1], 'Fixture login failed before rotation'
             run(['python3', 'scripts/verify-salts.py'], cwd=root)
+            salt_path = root / 'secrets/wp_salts.json'
+            before_rotation = hashlib.sha256(salt_path.read_bytes()).hexdigest()
             run(['python3', 'scripts/setup.py', '--rotate-salts'], cwd=root)
-            assert run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False).returncode != 0, 'Stale live salts reported verified'
+            # Linux bind mounts can retain the old inode. Docker Desktop can expose
+            # the replacement immediately. Verify whichever bytes the service sees.
+            prepared = hashlib.sha256(salt_path.read_bytes()).hexdigest()
+            live_digest = dc('exec', '-T', 'wordpress', 'php', '-r',
+                             'echo hash_file("sha256", "/run/secrets/wp_salts.json");').stdout.strip()
+            assert prepared != before_rotation and live_digest in (before_rotation, prepared)
+            observed = run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False)
+            assert (observed.returncode == 0) == (live_digest == prepared), 'Incorrect live salt verification'
             dc('up', '-d', '--no-deps', '--force-recreate', 'wordpress')
             for attempt in range(45):
                 verification = run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False)

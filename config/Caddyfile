@@ -18,6 +18,7 @@
 https://localhost:8443 {
     tls internal
     header {
+        Content-Security-Policy "base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
         X-Content-Type-Options nosniff
         Referrer-Policy same-origin
         X-Frame-Options SAMEORIGIN
@@ -35,13 +36,21 @@ https://localhost:8443 {
             }
         }
     }
+    # HSTS on localhost would also change the browser's treatment of other local services.
+    @dedicatedHost not host localhost 127.0.0.1 [::1]
+    header @dedicatedHost Strict-Transport-Security "max-age=31536000"
     request_body {
         max_size 16MB
     }
     respond /healthz "ok"
     @blocked path /xmlrpc.php /wp-cron.php /wp-config.php /wp-content/debug.log /healthz.txt
     respond @blocked 403
-    reverse_proxy wordpress:8080 {
+    reverse_proxy https://wordpress:8080 {
+        transport http {
+            tls_trust_pool file /run/secrets/wp_origin_ca
+            tls_server_name wordpress
+        }
+        header_up Host {http.request.hostport}
         header_up X-Forwarded-Proto https
         header_up X-Deployment-Client-IP {remote_host}
     }

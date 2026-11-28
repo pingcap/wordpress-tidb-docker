@@ -10,12 +10,12 @@ RUN echo 'aa234d6c8fe89d1c9fea7804d9099d03c5ed4dea106015cb24131d04291fe0dc  /tmp
     && mv /tmp/tidb-compatibility.php /opt/wordpress/wp-content/mu-plugins/tidb-compatibility.php \
     && chown -R root:root /opt/wordpress \
     && chown www-data:www-data /opt/wordpress/wp-content/uploads \
-    && sed -i 's/Listen 80/Listen 8080/' /etc/apache2/ports.conf \
+    && printf 'Listen 8080 https\n' > /etc/apache2/ports.conf \
     && a2dissite 000-default \
     && a2dismod -f autoindex \
     && a2disconf remoteip \
     && a2dismod remoteip \
-    && a2enmod headers \
+    && a2enmod headers ssl \
     && mkdir -p /var/lib/wordpress-security \
     && chown 33:33 /var/lib/wordpress-security \
     && chmod 0700 /var/lib/wordpress-security \

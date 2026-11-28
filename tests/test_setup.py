@@ -22,6 +22,56 @@ class SetupTests(unittest.TestCase):
         return subprocess.run(['python3', str(self.root / 'scripts/setup.py'), *args],
                               capture_output=True, text=True)
 
+    def test_origin_identity_is_pinned_and_rotates_independently(self):
+        import socket
+        import ssl
+        import threading
+
+        first = self.run_setup()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        current = self.root / 'secrets/origin-tls/current'
+        self.assertTrue(current.is_symlink())
+        previous = current.resolve()
+        cert = current / 'cert.pem'
+        original = ssl.PEM_cert_to_DER_cert(cert.read_text())
+        salts = (self.root / 'secrets/wp_salts.json').read_bytes()
+        self.assertEqual(self.run_setup('--init-origin-tls').returncode, 0)
+        self.assertEqual(current.resolve(), previous)
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(cert, current / 'key.pem')
+        client = ssl.create_default_context(cafile=str(current / 'ca.pem'))
+        self.assertEqual({p.name for p in current.iterdir()}, {'ca.pem', 'cert.pem', 'key.pem'})
+        def serve(peer):
+            with peer:
+                try:
+                    with server.wrap_socket(peer, server_side=True):
+                        pass
+                except ssl.SSLError:
+                    pass  # The client rejected this handshake.
+
+        for hostname in ('wordpress', 'localhost'):
+            peer, local = socket.socketpair()
+            peer.settimeout(3)
+            local.settimeout(3)
+            thread = threading.Thread(target=serve, args=(peer,))
+            thread.start()
+            try:
+                with local:
+                    if hostname == 'wordpress':
+                        with client.wrap_socket(local, server_hostname=hostname):
+                            pass
+                    else:
+                        with self.assertRaises(ssl.SSLCertVerificationError):
+                            client.wrap_socket(local, server_hostname=hostname)
+            finally:
+                thread.join()
+        self.assertEqual(self.run_setup('--rotate-origin-tls').returncode, 0)
+        self.assertNotEqual(ssl.PEM_cert_to_DER_cert(cert.read_text()), original)
+        self.assertEqual((self.root / 'secrets/wp_salts.json').read_bytes(), salts)
+        self.assertEqual(previous.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.run_setup('--rotate-salts').returncode, 0)
+        self.assertEqual(self.run_setup('--init-origin-tls').returncode, 0)
+
     def test_setup_keeps_secrets_private_and_is_not_destructive(self):
         first = self.run_setup()
         self.assertEqual(first.returncode, 0, first.stderr)

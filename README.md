@@ -49,9 +49,17 @@ A local HTTPS WordPress deployment backed by a **dedicated TiDB database and acc
 
 6. Open `https://localhost:8443` and create the WordPress administrator account. Use a unique strong password. Only local processes can reach the installer; on a shared workstation, complete setup before allowing other users access. The initial administrator creation and subsequent authentication/role events are audited.
 
+## Origin TLS
+
+Setup uses the local OpenSSL command to create a one-year server certificate for the Docker service name `wordpress`. Each generation has a dedicated issuer whose signing key is discarded before activation. Only WordPress receives the server private key. For an existing deployment, run `python3 scripts/setup.py --init-origin-tls` before rebuilding. This preserves the database password and WordPress salts. The proxy and WordPress must pick up the same certificate generation.
+
+Renew before expiry with `python3 scripts/setup.py --rotate-origin-tls`. Inspect the certificate with `openssl x509 -in secrets/origin-tls/current/cert.pem -noout -enddate`. Recreate WordPress and the proxy together during a maintenance window, then check their health and a normal login. Previous key pairs remain under the owner-only `secrets/origin-tls` directory for rollback until the operator retires them.
+
+The edge policy limits forms and framing to the same origin and disables embedded objects. The localhost demo omits HSTS because browsers apply it across ports. A dedicated non-loopback site using the same Caddy rules sends a one-year HSTS header. WordPress and plugin-specific script restrictions require testing with the installed theme and editor.
+
 ## Security properties
 
-- HTTPS terminates at Caddy; no HTTP port is published. The internal HTTP hop uses a private Docker network. Caddy overwrites the forwarded protocol header and WordPress forces HTTPS for administration.
+- Caddy verifies the WordPress origin over TLS on the private Docker network. The proxy trusts only this deployment’s dedicated origin issuer and checks the DNS name `wordpress`. Apache accepts TLS on its application listener. Caddy overwrites the forwarded protocol header and WordPress forces HTTPS for administration.
 - The database drop-in configures the CA bundle and peer/hostname verification before connecting. It requires a negotiated TLS cipher and validates schema-scoped grants before permitting WordPress queries. Initial connections and reconnects use the same policy. Connection failures return a generic error, without credentials or host details.
 - All four services run as non-root with dropped capabilities, no-new-privileges, a read-only root filesystem, bounded CPU/memory/PIDs and rotated logs. Health checks check process readiness, not database availability. Relay health checks use private Unix sockets in a bounded temporary filesystem; they do not reserve TCP ports or open database sessions.
 - WordPress core, configuration and plugins are built into the image. Uploads and private security state use separate writable volumes; Apache refuses uploaded PHP and symlinks without disabling normal site permalinks. Symlink checks are defense in depth, not protection against an attacker already able to run code as the application user. Dashboard file editing, plugin/theme installation and automatic file modifications are disabled. Updates require rebuilding and replacing the image. Startup requires both the DB drop-in and audit plugin.
