@@ -86,6 +86,22 @@ Each service uses Docker's `local` log driver, limited to five 10 MB files. In a
 
 Only authorized Docker administrators should read or back up these files. Forward privileged records and stderr to an access-controlled collector for production retention. Local files are not tamper-proof against an application compromise or Docker administrator, writes are not atomic with database changes, and bounded local rotation is not archival storage. Monitor `audit_storage_unavailable`: disk/lock failures are reported to stderr, where the original event is also emitted, but the separate retained copy may then be missing. Startup refuses unavailable or insecure storage. Do not delete the volume to clear a login limit; this also erases audit history. Follow your organization's retention policy.
 
+### Off-host audit retention
+
+For a shared or production site, provision an approved syslog collector on a separate host. Configure it to require mutual TLS, restrict the deployment identity to ingestion, and grant retention and deletion privileges to a separate administrator. Set a retention window and reserved storage for privileged events. The collector should record its own arrival time and sender identity, retain append-only or immutable copies for that window, and alert on ingestion gaps, certificate expiry and storage failure.
+
+On the Docker daemon host, provision a trusted collector CA, a deployment-specific client certificate, and its restricted private key outside the application project. Set `AUDIT_SYSLOG_HOST`, `AUDIT_SYSLOG_CA`, `AUDIT_SYSLOG_CERT` and `AUDIT_SYSLOG_KEY`. The default collector port is 6514; set `AUDIT_SYSLOG_PORT` to change it. Only Docker reads the client key. Use Docker Compose v2.24.4 or later:
+
+```bash
+docker compose -f docker-compose.yml -f compose.audit.yaml config --quiet
+docker compose -f docker-compose.yml -f compose.audit.yaml up -d
+```
+
+The Docker daemon forwards all WordPress stdout and stderr records, including privileged events, as RFC 5424 syslog over verified TLS. Forwarded records survive rotation or removal of local files and containers once the collector has accepted them. Sort privileged events into protected storage separately from high-volume access records. The default local files still aid short-term diagnosis. The driver uses blocking delivery; a collector outage can delay writes or prevent container startup. Monitor the delivery path independently. TLS authenticates transport; an application that stops emitting events requires independent detection.
+
+After rollout and certificate renewal, perform a normal sign-in with a test account. Check the collector for the expected `login_success`, its request ID and deployment identity. Confirm that the application account cannot read or delete the retained record.
+
+
 ### Login admission
 
 Login, recovery email requests, and reset completion use separate 60-second windows. Login and recovery email requests allow five attempts per source and normalized identifier and 20 across identifiers per source. Reset completion uses its own 20-request source allowance. WordPress verifies the reset cookie and key. Another source submitting the same name or an empty reset form uses its own allowance. WordPress resolves the action before choosing a flow. Caddy supplies the client address. Clients behind the same NAT can share a source limit.
