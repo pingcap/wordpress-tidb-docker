@@ -24,7 +24,7 @@ function deployment_database(array $settings): mysqli {
     $connection = mysqli_init();
     if (!$connection->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5)
         || !$connection->options(MYSQLI_OPT_READ_TIMEOUT, 10)
-        || !$connection->ssl_set(null, null, '/etc/ssl/certs/ca-certificates.crt', null, null)) {
+        || !$connection->ssl_set(null, null, '/run/secrets/tidb_ca.pem', null, null)) {
         throw new RuntimeException('Database driver cannot enforce the required TLS policy');
     }
     if (!@$connection->real_connect($settings['host'], $settings['user'], $settings['password'],

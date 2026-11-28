@@ -28,6 +28,9 @@ COPY config/security-audit.php /opt/wordpress/wp-content/mu-plugins/security-aud
 COPY config/settings.php config/db-connection.php config/healthcheck.php config/audit.php /opt/security/
 COPY config/security-storage.php config/login-limits.php /opt/security/
 COPY scripts/entrypoint.sh /usr/local/bin/security-entrypoint
+COPY --chmod=0555 scripts/stage-secrets.sh /usr/local/bin/stage-secrets
+# A new project volume inherits this group and mode from the image.
+RUN install -d -m 2770 -o root -g 33 /run/secrets && touch /run/secrets/.volume-init
 RUN chmod 0555 /usr/local/bin/security-entrypoint \
     && printf 'ok\n' > /opt/wordpress/healthz.txt
 WORKDIR /opt/wordpress

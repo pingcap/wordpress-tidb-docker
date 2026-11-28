@@ -42,7 +42,8 @@ def main():
         project = 'wpsecurity' + secrets.token_hex(5)
         password = (root / 'secrets/db_password').read_text().strip()
         root_password = secrets.token_urlsafe(48)
-        (root / '.env').write_text(f'COMPOSE_PROJECT_NAME={project}\nTIDB_HOST=db\nTIDB_PORT=3306\n'
+        (root / '.env').write_text(f'COMPOSE_PROJECT_NAME={project}\nWORDPRESS_SECRET_SOURCE_UID={os.getuid()}\n'
+                                  'TIDB_HOST=db\nTIDB_PORT=3306\n'
                                   'TIDB_USER=wpfixture\nTIDB_DB_NAME=wordpresstest\nWORDPRESS_TABLE_PREFIX=wptest_\n')
         fixture = root / 'test-fixtures'
         fixture.mkdir()
@@ -78,6 +79,7 @@ def main():
                                          'ssl-cert="/tls/server.crt"\nssl-key="/tls/server.key"\n')
         run(['openssl', 'x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key',
              '-CAcreateserial', '-out', 'server.crt', '-days', '1', '-sha256', '-extfile', 'extensions'], cwd=fixture)
+        run(['python3', 'scripts/setup.py', '--database-ca', str(fixture / 'ca.crt')], cwd=root)
         for name in ['server.key', 'server.crt', 'ca.crt', 'untrusted.crt', 'root-password']:
             (fixture / name).chmod(0o444)
         with (root / 'Dockerfile').open('a') as output:
@@ -155,6 +157,10 @@ def main():
             else:
                 raise AssertionError('Fixture did not become available: ' + result.stderr)
             print('Verified TLS database connection succeeds.', flush=True)
+            for name in ('db_password', 'wp_salts.json', 'audit_hmac_key', 'tidb_ca.pem',
+                         'wp_origin_ca', 'wp_origin_cert', 'wp_origin_key'):
+                mode = dc('exec', '-T', 'wordpress', 'stat', '-c', '%a:%g', f'/run/secrets/{name}')
+                assert mode.stdout.strip() == '440:33'
             state_tests = dc('exec', '-T', 'wordpress', 'php', '/opt/security-state-test.php')
             assert 'concurrency passed' in state_tests.stdout
             print(state_tests.stdout.strip(), flush=True)
@@ -197,9 +203,9 @@ def main():
                 raise AssertionError('Fixed relay did not recover after gateway recreation')
             connect('-e', 'TIDB_HOST=wrongdb', expect=False)
             result = dc('run', '--rm', '--no-deps', '--volume',
-                        str(fixture / 'untrusted.crt') + ':/etc/ssl/certs/ca-certificates.crt:ro',
+                        str(fixture / 'untrusted.crt') + ':/run/secrets/tidb_ca.pem:ro',
                         '--entrypoint', 'php', 'wordpress', '-r', connection, check=False)
-            assert result.returncode != 0, 'Untrusted database certificate accepted'
+            assert result.returncode != 0, 'Database certificate signed only by the system trust store was accepted'
             connect('-e', 'TIDB_USER=fixture.root', expect=False)
             connect('-e', 'TIDB_DB_NAME=test', expect=False)
             connect('-e', 'WORDPRESS_TABLE_PREFIX=wp_', expect=False)
@@ -244,7 +250,8 @@ def main():
             # network. Subsequent web/media/login tests run on real TLS TiDB.
             env = (root / '.env').read_text().replace('TIDB_HOST=db\n', 'TIDB_HOST=tidb\n').replace('TIDB_PORT=3306\n', 'TIDB_PORT=4000\n')
             (root / '.env').write_text(env)
-            dc('up', '-d', '--no-deps', '--force-recreate', 'database-gateway', 'db-relay', 'wordpress')
+            dc('up', '-d', '--wait', '--wait-timeout', '90', '--no-deps', '--force-recreate',
+               'database-gateway', 'db-relay', 'wordpress')
             for attempt in range(30):
                 if dc('exec', '-T', 'wordpress', 'php', '-r', connection, check=False).returncode == 0:
                     break
@@ -448,14 +455,10 @@ def main():
             salt_path = root / 'secrets/wp_salts.json'
             before_rotation = hashlib.sha256(salt_path.read_bytes()).hexdigest()
             run(['python3', 'scripts/setup.py', '--rotate-salts'], cwd=root)
-            # Linux bind mounts can retain the old inode. Docker Desktop can expose
-            # the replacement immediately. Verify whichever bytes the service sees.
             prepared = hashlib.sha256(salt_path.read_bytes()).hexdigest()
-            live_digest = dc('exec', '-T', 'wordpress', 'php', '-r',
-                             'echo hash_file("sha256", "/run/secrets/wp_salts.json");').stdout.strip()
-            assert prepared != before_rotation and live_digest in (before_rotation, prepared)
-            observed = run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False)
-            assert (observed.returncode == 0) == (live_digest == prepared), 'Incorrect live salt verification'
+            assert prepared != before_rotation
+            assert run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False).returncode != 0, 'Stale live salts reported verified'
+            dc('run', '--rm', '--no-deps', 'stage-secrets')
             dc('up', '-d', '--no-deps', '--force-recreate', 'wordpress')
             for attempt in range(45):
                 verification = run(['python3', 'scripts/verify-salts.py'], cwd=root, check=False)
