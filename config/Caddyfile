@@ -21,6 +21,8 @@ https://localhost:8443 {
         X-Content-Type-Options nosniff
         Referrer-Policy same-origin
         X-Frame-Options SAMEORIGIN
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Cross-Origin-Opener-Policy same-origin-allow-popups
         -Server
     }
     # Do not log query strings (reset tokens), cookies, headers or request bodies.
