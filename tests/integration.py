@@ -287,6 +287,13 @@ def main():
 
             status, body = request('/wp-login.php')
             assert status == 200 and b'user_login' in body, 'WordPress login unavailable'
+            for path in ['/wp-json/wp/v2/users', '/?rest_route=/wp/v2/users/1']:
+                status, body = request(path)
+                assert status == 401 and json.loads(body)['code'] == 'rest_user_directory_requires_login'
+            with opener.open('https://localhost:8443/wp-json/wp/v2/posts', timeout=10) as response:
+                assert response.status == 200 and isinstance(json.load(response), list)
+                assert response.headers['Permissions-Policy'] == 'camera=(), microphone=(), geolocation=()'
+                assert response.headers['Cross-Origin-Opener-Policy'] == 'same-origin-allow-popups'
             login_data = urllib.parse.urlencode({'log': 'fixtureadmin', 'pwd': admin_password,
                          'wp-submit': 'Log In', 'testcookie': '1'}).encode()
             with opener.open('https://localhost:8443/wp-login.php', data=login_data, timeout=10) as response:
@@ -295,6 +302,10 @@ def main():
             assert auth_cookies and all(cookie.secure and cookie.has_nonstandard_attr('HttpOnly')
                                         for cookie in auth_cookies), 'Missing protected login cookie'
             assert b'fixture-permalink-ok' in request('/fixture-post/')[1], 'Permalink regressed'
+            status, nonce = request('/wp-admin/admin-ajax.php?action=rest-nonce')
+            assert status == 200
+            status, body = request('/wp-json/wp/v2/users/me', {'X-WP-Nonce': nonce.decode().strip()})
+            assert status == 200 and json.loads(body)['id'] == 1
             for case in ['query', 'connect', 'roles']:
                 assert request('/security-probe.php?case=' + case) == (200, b'fixture-ok')
             # Another backend peer cannot impersonate the proxy using headers.
