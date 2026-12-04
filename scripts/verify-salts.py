@@ -15,8 +15,9 @@ def verify(root):
     if (secret_dir.is_symlink() or salt_file.is_symlink()
             or not salt_file.is_file() or secret_dir.stat().st_mode & 0o077):
         raise RuntimeError('Signing keys require a private directory and a regular file')
-    if not stat.S_ISREG(salt_file.stat().st_mode):
-        raise RuntimeError('Signing keys must be a regular file')
+    mode = salt_file.stat().st_mode
+    if not stat.S_ISREG(mode) or mode & 0o077:
+        raise RuntimeError('Signing keys must be an owner-only regular file')
     content = salt_file.read_bytes()
     keys = json.loads(content)
     names = {'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY',

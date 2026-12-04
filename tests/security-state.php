@@ -40,6 +40,32 @@ function finish($child): string {
     return $output;
 }
 try {
+    $source_a = str_repeat('a', 32);
+    $source_b = 'aa' . str_repeat('b', 30);
+    $name = md5('fixture account');
+    $a = deployment_login_bucket('login', $source_a, $name);
+    $b = deployment_login_bucket('login', $source_b, $name);
+    check($a['path'] === $b['path'] && $a['account'] !== $b['account'], 'Source isolation within a file');
+    $shared = $root . '/' . basename($a['path']);
+    for ($i = 0; $i < 5; ++$i) {
+        check(deployment_admit_login($source_a, $a['account'], 900, $shared)['allowed'], 'Fixture admission');
+    }
+    check(deployment_admit_login($source_b, $b['account'], 900, $shared)['allowed'], 'Independent source admission');
+    $empty_name = md5('');
+    $reset = deployment_login_bucket(deployment_browser_login_flow('rp'), $source_a, $empty_name);
+    $other_reset = deployment_login_bucket(deployment_browser_login_flow('resetpass'), $source_b, $empty_name);
+    check($reset['account'] !== $other_reset['account'], 'Independent recovery clients');
+    $reset_path = $root . '/' . basename($reset['path']);
+    for ($i = 0; $i < 20; ++$i) {
+        check(deployment_admit_login($source_a, $reset['account'], 900, $reset_path, 20)['allowed'], 'Reset source allowance');
+    }
+    check(!deployment_admit_login($source_a, $reset['account'], 901, $reset_path, 20)['allowed'], 'Reset source cap');
+    check(deployment_admit_login($source_b, $other_reset['account'], 901, $reset_path, 20)['allowed'], 'Independent reset allowance');
+    check($reset['path'] !== $a['path'] && deployment_browser_login_flow('lostpassword') === 'recovery'
+        && deployment_browser_login_flow('retrievepassword') === 'recovery'
+        && deployment_browser_login_flow('unknown') === 'login', 'Core action grouping');
+    refused(fn() => deployment_login_bucket('login', '', $name));
+
     for ($i = 0; $i < 5; ++$i) {
         check(deployment_admit_login(md5('s'), md5('a'), 1000, $path)['allowed'], 'Early account refusal');
     }
@@ -48,6 +74,25 @@ try {
     check(!deployment_admit_login(md5('other-source'), md5('a'), 1001, $path)['first_denial'], 'Repeated noise audit');
     $retry = deployment_admit_login(md5('s'), md5('a'), 1060, $path);
     check($retry['allowed'] && $retry['summary'] === 2, 'Window did not recover or summarize');
+
+    $app_path = $root . '/application-login.json';
+    $source = md5('source');
+    $account = md5('application account');
+    $held = deployment_admit_login($source, $account, 1000, $app_path);
+    for ($i = 0; $i < 8; ++$i) {
+        $slot = deployment_admit_login($source, $account, 1001, $app_path);
+        check($slot['allowed'], 'Successful API calls consumed the entire budget');
+        deployment_release_application_login($app_path, $source, $account, $slot['window']);
+    }
+    $state = json_decode(file_get_contents($app_path), true);
+    check($state['total'] === 1 && $state['accounts'][$account] === 1, 'Another charge was lost');
+    $new = deployment_admit_login($source, $account, 1060, $app_path);
+    deployment_release_application_login($app_path, $source, $account, $held['window']);
+    check(json_decode(file_get_contents($app_path), true)['total'] === 1, 'Late success released a newer admission');
+    deployment_release_application_login($app_path, $source, $account, $new['window']);
+    $state = json_decode(file_get_contents($app_path), true);
+    check($state['total'] === 0 && !$state['sources'] && !$state['accounts'], 'Empty API buckets retained');
+    check(json_decode(file_get_contents($path), true)['total'] === 1, 'Browser and API budgets interfered');
 
     reset_state($path);
     for ($i = 0; $i < 20; ++$i) {

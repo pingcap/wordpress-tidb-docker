@@ -18,3 +18,5 @@ jobs:
         run: python3 -m unittest discover -s tests
       - name: Real container and TLS regression tests
         run: python3 tests/integration.py
+      - name: Verify off-host privileged audit delivery
+        run: python3 tests/audit_forwarding.py
