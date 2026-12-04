@@ -87,6 +87,6 @@ function deployment_retain_privileged(string $line, string $directory = '/var/li
 }
 
 function deployment_check_security_storage(): void {
-    deployment_locked('/var/lib/wordpress-security/login.json', function () {});
+    deployment_locked('/var/lib/wordpress-security/admission-check.lock', function () {});
     deployment_retain_privileged('');
 }

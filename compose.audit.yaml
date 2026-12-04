@@ -1,0 +1,15 @@
+# Docker Compose v2.24.4+. Paths refer to files readable by the Docker daemon.
+services:
+  wordpress:
+    logging: !override
+      driver: syslog
+      options:
+        syslog-address: "tcp+tls://${AUDIT_SYSLOG_HOST:?Set the approved collector hostname}:${AUDIT_SYSLOG_PORT:-6514}"
+        syslog-tls-ca-cert: "${AUDIT_SYSLOG_CA:?Set the collector CA path}"
+        syslog-tls-cert: "${AUDIT_SYSLOG_CERT:?Set the Docker client certificate path}"
+        syslog-tls-key: "${AUDIT_SYSLOG_KEY:?Set the Docker client key path}"
+        syslog-tls-skip-verify: "false"
+        syslog-format: rfc5424micro
+        syslog-facility: local0
+        tag: wordpress-audit
+        mode: blocking

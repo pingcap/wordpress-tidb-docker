@@ -1,12 +1,21 @@
 <?php
 function deployment_verify_grants(iterable $grants, string $database): void {
+    $allowed = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX', 'REFERENCES'];
+    // SHOW GRANTS quotes the account and host separately. TiDB can render the schema unquoted.
+    $accountPart = "(?:`[^`\\r\\n]+`|'[^'\\r\\n]+')";
+    $scope = '(\*|`[a-zA-Z][a-zA-Z0-9]*`|[a-zA-Z][a-zA-Z0-9]*)';
+    $pattern = '~\AGRANT ([a-z ,]+) ON ' . $scope . '\.\* TO ' . $accountPart . '@' . $accountPart . '\z~i';
     $count = 0;
     foreach ($grants as $grant) {
         ++$count;
-        $usage = preg_match('/\AGRANT USAGE ON \*\.\* TO /i', $grant);
-        $scoped = preg_match('/\AGRANT (?:ALL PRIVILEGES|(?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|INDEX|REFERENCES)(?:,\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|INDEX|REFERENCES))*) ON (`[a-zA-Z][a-zA-Z0-9]*`|[a-zA-Z][a-zA-Z0-9]*)\.\* TO /i', $grant, $match)
-            && trim($match[1], '`') === $database;
-        if ((!$usage && !$scoped) || stripos($grant, 'WITH GRANT OPTION') !== false) {
+        if (!preg_match($pattern, $grant, $match)) {
+            throw new RuntimeException('Database privileges exceed the dedicated application schema');
+        }
+        if ($match[2] === '*' && strtoupper($match[1]) === 'USAGE') {
+            continue;
+        }
+        $privileges = array_map('trim', explode(',', strtoupper($match[1])));
+        if (trim($match[2], '`') !== $database || array_diff($privileges, $allowed)) {
             throw new RuntimeException('Database privileges exceed the dedicated application schema');
         }
     }
@@ -24,7 +33,7 @@ function deployment_database(array $settings): mysqli {
     $connection = mysqli_init();
     if (!$connection->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5)
         || !$connection->options(MYSQLI_OPT_READ_TIMEOUT, 10)
-        || !$connection->ssl_set(null, null, '/etc/ssl/certs/ca-certificates.crt', null, null)) {
+        || !$connection->ssl_set(null, null, '/run/secrets/tidb_ca.pem', null, null)) {
         throw new RuntimeException('Database driver cannot enforce the required TLS policy');
     }
     if (!@$connection->real_connect($settings['host'], $settings['user'], $settings['password'],
